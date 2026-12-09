@@ -1,0 +1,74 @@
+name: MangoDuo
+options:
+  bundleIdPrefix: com.mangoduo
+  deploymentTarget:
+    iOS: "26.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    MARKETING_VERSION: 0.1.0
+    CURRENT_PROJECT_VERSION: "1"
+    SWIFT_VERSION: "5.0"
+    SWIFT_STRICT_CONCURRENCY: minimal
+    OTHER_SWIFT_FLAGS: "$(inherited) -file-prefix-map $(HOME)=~ -debug-prefix-map $(HOME)=~"
+    OTHER_CFLAGS: "$(inherited) -ffile-prefix-map=$(HOME)=~"
+    DEVELOPMENT_TEAM: ""
+targets:
+  MangoDuo:
+    type: application
+    platform: iOS
+    sources:
+      - path: MangoDuo
+        excludes:
+          - "**/*.md"
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.mangoduo.app
+        PRODUCT_NAME: MangoDuo
+        INFOPLIST_KEY_CFBundleDisplayName: 芒多
+        TARGETED_DEVICE_FAMILY: "1,2"
+        CODE_SIGN_STYLE: Automatic
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+        INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: NO
+        INFOPLIST_KEY_UIRequiresFullScreen: NO
+        SUPPORTS_MACCATALYST: NO
+    info:
+      path: MangoDuo/App/Info.plist
+      properties:
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        UIBackgroundModes:
+          - audio
+        CADisableMinimumFrameDurationOnPhone: true
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: true
+          UISceneConfigurations: {}
+  MangoDuoTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: MangoDuoTests
+    dependencies:
+      - target: MangoDuo
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.mangoduo.tests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/MangoDuo.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/MangoDuo"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+schemes:
+  MangoDuo:
+    build:
+      targets:
+        MangoDuo: all
+        MangoDuoTests: [test]
+    test:
+      targets:
+        - MangoDuoTests

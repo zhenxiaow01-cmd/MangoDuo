@@ -1,0 +1,529 @@
+import AVFoundation
+import AVKit
+import Combine
+import CoreImage
+import MediaPlayer
+import SwiftUI
+import WebKit
+
+/// Root-owned playback session store ensuring folding, unfolding, and rotation
+/// on iPhone Duo NEVER tear down or interrupt active playback.
+@MainActor
+public final class PlaybackSessionStore: ObservableObject {
+    @Published public var activeShow: MGTVShow? = nil
+    @Published public var episodes: [MGTVEpisode] = []
+    @Published public var currentEpisode: MGTVEpisode? = nil
+    @Published public var comments: [MGTVComment] = []
+    @Published public var danmakuItems: [MGTVDanmakuItem] = []
+
+    @Published public var resolvedPlayback: MGTVResolvedPlayback? = nil
+    @Published public var selectedStream: MGTVStreamOption? = nil
+    @Published public var activeEngine: ActivePlaybackEngine = .nativeAVPlayer
+    @Published public var isPresentingPlayer: Bool = false
+
+    @Published public var isPlaying: Bool = false
+    @Published public var isBuffering: Bool = false
+    @Published public var currentTime: Double = 0
+    @Published public var duration: Double = 0
+    @Published public var playbackRate: Double = 1.0
+    @Published public var isTempSpeedBoost: Bool = false
+    @Published public var isCleanScreen: Bool = false
+    @Published public var ambientColor: Color = Color(red: 0.12, green: 0.08, blue: 0.05)
+    @Published public var statusToast: String? = nil
+
+    public let avPlayer = AVPlayer()
+    public let webPlayerController = CleanWebKitPlayerController()
+    public var preferences: PlayerUserPreferences
+
+    private var timeObserverToken: Any?
+    private var itemStatusCancellable: AnyCancellable?
+    private var fallbackWatchdogTask: Task<Void, Never>?
+    private var ambientTimerTask: Task<Void, Never>?
+    private var videoOutput: AVPlayerItemVideoOutput?
+    private let ciContext = CIContext(options: [.useSoftwareRenderer: false])
+    private var lastSavedHistoryTick: Double = 0
+    private var preBoostRate: Double = 1.0
+    private weak var pipController: AVPictureInPictureController?
+
+    public init(preferences: PlayerUserPreferences) {
+        self.preferences = preferences
+        self.playbackRate = preferences.defaultPlaybackRate
+        configureAudioSession()
+        configureRemoteCommands()
+        installTimeObserver()
+    }
+
+    deinit {
+        if let token = timeObserverToken {
+            avPlayer.removeTimeObserver(token)
+        }
+    }
+
+    public func registerPiPController(_ controller: AVPictureInPictureController?) {
+        self.pipController = controller
+    }
+
+    public func togglePictureInPicture() {
+        guard let pip = pipController else {
+            showToast("当前播放引擎暂不支持系统画中画")
+            return
+        }
+        if pip.isPictureInPictureActive {
+            pip.stopPictureInPicture()
+        } else if pip.isPictureInPicturePossible {
+            pip.startPictureInPicture()
+        }
+    }
+
+    public func openShow(_ show: MGTVShow, resumeSeconds: Double = 0) {
+        activeShow = show
+        isPresentingPlayer = true
+        isBuffering = true
+        comments = []
+        danmakuItems = []
+        currentTime = resumeSeconds
+
+        Task {
+            let fetchedEpisodes = await MGTVDataService.shared.fetchEpisodes(
+                clipId: show.clipId,
+                videoId: show.videoId
+            )
+            if !fetchedEpisodes.isEmpty {
+                self.episodes = fetchedEpisodes
+                let target = fetchedEpisodes.first(where: { $0.videoId == show.videoId }) ?? fetchedEpisodes[0]
+                await self.playEpisode(target, startAt: resumeSeconds)
+            } else {
+                let fallbackEp = MGTVEpisode(
+                    videoId: show.videoId.isEmpty ? show.clipId : show.videoId,
+                    clipId: show.clipId,
+                    indexLabel: "正片",
+                    title: show.title,
+                    subTitle: show.subtitle,
+                    durationText: "",
+                    coverURL: show.coverURL,
+                    isVIP: false,
+                    isTrailer: false
+                )
+                self.episodes = [fallbackEp]
+                await self.playEpisode(fallbackEp, startAt: resumeSeconds)
+            }
+        }
+    }
+
+    public func playEpisode(_ episode: MGTVEpisode, startAt seconds: Double = 0) async {
+        fallbackWatchdogTask?.cancel()
+        currentEpisode = episode
+        isBuffering = true
+        currentTime = seconds
+        duration = 0
+        danmakuItems = []
+
+        let resolved = await MGTVDataService.shared.resolvePlayback(
+            clipId: episode.clipId,
+            videoId: episode.videoId,
+            title: episode.title
+        )
+        self.resolvedPlayback = resolved
+
+        // Load comments and initial danmaku slice concurrently.
+        Task {
+            self.comments = await MGTVDataService.shared.fetchComments(videoId: episode.videoId)
+        }
+        Task {
+            let initialSlice = max(0, Int(seconds / 60))
+            self.danmakuItems = await MGTVDanmakuService.shared.loadSliceIfNeeded(
+                videoId: episode.videoId,
+                clipId: episode.clipId,
+                minuteIndex: initialSlice
+            )
+        }
+
+        switch preferences.enginePreference {
+        case .webKitCompatible:
+            activateWebKitFallback(urlString: resolved.webPageURL, startAt: seconds)
+        case .nativePreferred, .auto:
+            if !resolved.requiresWebKitFallback, let stream = resolved.preferredNativeStream {
+                startNativeAVPlayer(stream: stream, headers: resolved.headers, startAt: seconds, allowFallback: preferences.enginePreference == .auto, webURL: resolved.webPageURL)
+            } else {
+                activateWebKitFallback(urlString: resolved.webPageURL, startAt: seconds)
+            }
+        }
+
+        updateNowPlayingMetadata()
+    }
+
+    public func switchQuality(_ stream: MGTVStreamOption) {
+        guard let resolved = resolvedPlayback else { return }
+        let resume = currentTime
+        selectedStream = stream
+        if stream.isDRM {
+            activateWebKitFallback(urlString: resolved.webPageURL, startAt: resume)
+        } else {
+            startNativeAVPlayer(stream: stream, headers: resolved.headers, startAt: resume, allowFallback: true, webURL: resolved.webPageURL)
+        }
+        showToast("已切换清晰度：\(stream.qualityName)")
+    }
+
+    public func toggleEngineManually() {
+        guard let resolved = resolvedPlayback else { return }
+        let resume = currentTime
+        if activeEngine == .nativeAVPlayer {
+            activateWebKitFallback(urlString: resolved.webPageURL, startAt: resume)
+            showToast("已切换至 WebKit 兼容引擎")
+        } else if let stream = resolved.preferredNativeStream {
+            startNativeAVPlayer(stream: stream, headers: resolved.headers, startAt: resume, allowFallback: false, webURL: resolved.webPageURL)
+            showToast("已切换至原生 AVPlayer 引擎")
+        } else {
+            showToast("当前剧集受加密保护，需保持 WebKit 兼容引擎")
+        }
+    }
+
+    public func togglePlayPause() {
+        if isPlaying {
+            pause()
+        } else {
+            play()
+        }
+    }
+
+    public func play() {
+        isPlaying = true
+        switch activeEngine {
+        case .nativeAVPlayer:
+            avPlayer.playImmediately(atRate: Float(effectiveRate))
+        case .webKitFallback:
+            webPlayerController.play()
+            webPlayerController.setRate(effectiveRate)
+        }
+        updateNowPlayingMetadata()
+    }
+
+    public func pause() {
+        isPlaying = false
+        switch activeEngine {
+        case .nativeAVPlayer:
+            avPlayer.pause()
+        case .webKitFallback:
+            webPlayerController.pause()
+        }
+        updateNowPlayingMetadata()
+    }
+
+    public func seek(to seconds: Double) {
+        let clamped = max(0, duration > 0 ? min(seconds, duration) : seconds)
+        currentTime = clamped
+        switch activeEngine {
+        case .nativeAVPlayer:
+            let target = CMTime(seconds: clamped, preferredTimescale: 600)
+            avPlayer.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
+        case .webKitFallback:
+            webPlayerController.seek(to: clamped)
+        }
+        prefetchDanmakuIfNeeded(at: clamped)
+        updateNowPlayingMetadata()
+    }
+
+    public func skip(by delta: Double) {
+        seek(to: currentTime + delta)
+    }
+
+    public func setPlaybackRate(_ rate: Double) {
+        playbackRate = rate
+        preferences.defaultPlaybackRate = rate
+        applyActiveRate()
+        showToast("倍速 \(String(format: "%.2g", rate))x")
+    }
+
+    public func setTempSpeedBoost(_ active: Bool) {
+        if active && !isTempSpeedBoost {
+            preBoostRate = playbackRate
+            isTempSpeedBoost = true
+            applyActiveRate()
+        } else if !active && isTempSpeedBoost {
+            isTempSpeedBoost = false
+            playbackRate = preBoostRate
+            applyActiveRate()
+        }
+    }
+
+    public func playNextEpisode() {
+        guard let current = currentEpisode,
+              let idx = episodes.firstIndex(of: current),
+              idx + 1 < episodes.count else {
+            showToast("已是最后一集")
+            return
+        }
+        let next = episodes[idx + 1]
+        Task { await playEpisode(next, startAt: 0) }
+    }
+
+    public func sendLocalDanmaku(_ text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let ep = currentEpisode else { return }
+        danmakuItems = MGTVDanmakuService.shared.appendLocalDanmaku(
+            videoId: ep.videoId,
+            content: trimmed,
+            at: currentTime
+        )
+        showToast("弹幕已发送")
+    }
+
+    public func dismissPlayer(keepAudioInBackground: Bool = false) {
+        if !keepAudioInBackground {
+            pause()
+        }
+        isPresentingPlayer = false
+        isCleanScreen = false
+    }
+
+    public func showToast(_ text: String) {
+        statusToast = text
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            if self?.statusToast == text {
+                self?.statusToast = nil
+            }
+        }
+    }
+
+    private var effectiveRate: Double {
+        isTempSpeedBoost ? max(2.0, playbackRate) : playbackRate
+    }
+
+    private func applyActiveRate() {
+        guard isPlaying else { return }
+        switch activeEngine {
+        case .nativeAVPlayer:
+            avPlayer.rate = Float(effectiveRate)
+        case .webKitFallback:
+            webPlayerController.setRate(effectiveRate)
+        }
+    }
+
+    private func startNativeAVPlayer(
+        stream: MGTVStreamOption,
+        headers: [String: String],
+        startAt seconds: Double,
+        allowFallback: Bool,
+        webURL: String
+    ) {
+        guard let url = URL(string: stream.url) else {
+            activateWebKitFallback(urlString: webURL, startAt: seconds)
+            return
+        }
+
+        webPlayerController.pause()
+        activeEngine = .nativeAVPlayer
+        selectedStream = stream
+
+        let asset = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
+        let item = AVPlayerItem(asset: asset)
+        let output = AVPlayerItemVideoOutput(pixelBufferAttributes: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
+        ])
+        item.add(output)
+        self.videoOutput = output
+
+        avPlayer.replaceCurrentItem(with: item)
+        if seconds > 1 {
+            avPlayer.seek(to: CMTime(seconds: seconds, preferredTimescale: 600))
+        }
+        avPlayer.playImmediately(atRate: Float(effectiveRate))
+        isPlaying = true
+
+        itemStatusCancellable = item.publisher(for: \.status)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] status in
+                guard let self else { return }
+                switch status {
+                case .readyToPlay:
+                    self.isBuffering = false
+                    self.fallbackWatchdogTask?.cancel()
+                    let dur = item.duration.seconds
+                    if dur.isFinite && dur > 0 { self.duration = dur }
+                    self.startAmbientSampler()
+                case .failed:
+                    if allowFallback {
+                        self.activateWebKitFallback(urlString: webURL, startAt: self.currentTime)
+                        self.showToast("已自动切换 WebKit 兼容引擎播放")
+                    }
+                default:
+                    break
+                }
+            }
+
+        if allowFallback {
+            fallbackWatchdogTask?.cancel()
+            fallbackWatchdogTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 3_500_000_000)
+                guard let self, !Task.isCancelled else { return }
+                if self.activeEngine == .nativeAVPlayer,
+                   self.avPlayer.currentItem?.status != .readyToPlay {
+                    self.activateWebKitFallback(urlString: webURL, startAt: self.currentTime)
+                    self.showToast("起播超时，已自动切换 WebKit 兼容引擎")
+                }
+            }
+        }
+    }
+
+    private func activateWebKitFallback(urlString: String, startAt seconds: Double) {
+        fallbackWatchdogTask?.cancel()
+        ambientTimerTask?.cancel()
+        avPlayer.pause()
+        avPlayer.replaceCurrentItem(with: nil)
+
+        activeEngine = .webKitFallback
+        isBuffering = false
+        isPlaying = true
+        webPlayerController.load(urlString: urlString, aspect: preferences.aspectPreference)
+        if seconds > 1 {
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                self?.webPlayerController.seek(to: seconds)
+            }
+        }
+    }
+
+    private func installTimeObserver() {
+        let interval = CMTime(seconds: 0.5, preferredTimescale: 600)
+        timeObserverToken = avPlayer.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
+            Task { @MainActor [weak self] in
+                guard let self, self.activeEngine == .nativeAVPlayer else { return }
+                let sec = time.seconds
+                if sec.isFinite && sec >= 0 {
+                    self.currentTime = sec
+                    self.prefetchDanmakuIfNeeded(at: sec)
+                    self.persistProgressIfNeeded(at: sec)
+                }
+                if let dur = self.avPlayer.currentItem?.duration.seconds, dur.isFinite && dur > 0 {
+                    self.duration = dur
+                }
+            }
+        }
+    }
+
+    private func prefetchDanmakuIfNeeded(at seconds: Double) {
+        guard let ep = currentEpisode else { return }
+        let minuteIdx = max(0, Int(seconds / 60))
+        Task {
+            let items = await MGTVDanmakuService.shared.loadSliceIfNeeded(
+                videoId: ep.videoId,
+                clipId: ep.clipId,
+                minuteIndex: minuteIdx
+            )
+            if items.count != self.danmakuItems.count {
+                self.danmakuItems = items
+            }
+        }
+    }
+
+    private func persistProgressIfNeeded(at seconds: Double) {
+        guard abs(seconds - lastSavedHistoryTick) >= 5.0,
+              let show = activeShow,
+              let ep = currentEpisode else { return }
+        lastSavedHistoryTick = seconds
+        let record = MGTVWatchRecord(
+            clipId: show.clipId,
+            videoId: ep.videoId,
+            title: show.title,
+            episodeTitle: ep.title,
+            coverURL: ep.coverURL.isEmpty ? show.coverURL : ep.coverURL,
+            positionSeconds: seconds,
+            durationSeconds: duration,
+            updatedAt: Date()
+        )
+        MGTVDataService.shared.saveWatchProgress(record)
+    }
+
+    private func startAmbientSampler() {
+        ambientTimerTask?.cancel()
+        ambientTimerTask = Task { @MainActor [weak self] in
+            while let self, !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 850_000_000)
+                guard self.preferences.ambientLight != .off,
+                      self.activeEngine == .nativeAVPlayer,
+                      self.isPlaying,
+                      let output = self.videoOutput else { continue }
+                let t = self.avPlayer.currentTime()
+                if output.hasNewPixelBuffer(forItemTime: t),
+                   let buffer = output.copyPixelBuffer(forItemTime: t, itemTimeForDisplay: nil),
+                   let sampled = self.extractAverageColor(from: buffer) {
+                    withAnimation(.easeInOut(duration: 0.8)) {
+                        self.ambientColor = sampled
+                    }
+                }
+            }
+        }
+    }
+
+    private func extractAverageColor(from pixelBuffer: CVPixelBuffer) -> Color? {
+        let image = CIImage(cvPixelBuffer: pixelBuffer)
+        let extent = image.extent
+        guard extent.width > 0, extent.height > 0,
+              let filter = CIFilter(name: "CIAreaAverage", parameters: [
+                kCIInputImageKey: image,
+                kCIInputExtentKey: CIVector(cgRect: extent)
+              ]),
+              let outputImage = filter.outputImage else { return nil }
+
+        var bitmap = [UInt8](repeating: 0, count: 4)
+        ciContext.render(
+            outputImage,
+            toBitmap: &bitmap,
+            rowBytes: 4,
+            bounds: CGRect(x: 0, y: 0, width: 1, height: 1),
+            format: .RGBA8,
+            colorSpace: CGColorSpaceCreateDeviceRGB()
+        )
+        return Color(
+            red: Double(bitmap[0]) / 255.0,
+            green: Double(bitmap[1]) / 255.0,
+            blue: Double(bitmap[2]) / 255.0
+        )
+    }
+
+    private func configureAudioSession() {
+        do {
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.playback, mode: .moviePlayback, options: [.allowAirPlay])
+            try session.setActive(true)
+        } catch {
+            // Audio session setup may fail on simulator without audio hardware.
+        }
+    }
+
+    private func configureRemoteCommands() {
+        let center = MPRemoteCommandCenter.shared()
+        center.playCommand.addTarget { [weak self] _ in
+            Task { @MainActor in self?.play() }
+            return .success
+        }
+        center.pauseCommand.addTarget { [weak self] _ in
+            Task { @MainActor in self?.pause() }
+            return .success
+        }
+        center.nextTrackCommand.addTarget { [weak self] _ in
+            Task { @MainActor in self?.playNextEpisode() }
+            return .success
+        }
+        center.changePlaybackPositionCommand.addTarget { [weak self] event in
+            guard let pos = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
+            Task { @MainActor in self?.seek(to: pos.positionTime) }
+            return .success
+        }
+    }
+
+    private func updateNowPlayingMetadata() {
+        var info: [String: Any] = [
+            MPMediaItemPropertyTitle: currentEpisode?.title ?? activeShow?.title ?? "芒多",
+            MPMediaItemPropertyArtist: activeShow?.title ?? "芒果TV",
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: currentTime,
+            MPMediaItemPropertyPlaybackDuration: duration,
+            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? effectiveRate : 0.0
+        ]
+        if let sub = currentEpisode?.subTitle, !sub.isEmpty {
+            info[MPMediaItemPropertyAlbumTitle] = sub
+        }
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+    }
+}
