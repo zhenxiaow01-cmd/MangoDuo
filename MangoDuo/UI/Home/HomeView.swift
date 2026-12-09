@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// GuoDuo/Netflix-inspired adaptive home view tailored for iPhone Duo's 7.6" inner display
-/// and compact outer display, avoiding inner camera occlusions and the Duo floating side dock.
+/// GuoDuo / Apple TV+ inspired adaptive home view tailored for both iPhone Duo's
+/// 7.6" unfolded inner display and one-handed folded outer display.
 public struct HomeView: View {
     public let layout: DuoResolvedLayout
     @ObservedObject var dataService: MGTVDataService
@@ -10,18 +10,20 @@ public struct HomeView: View {
     @State private var selectedChannel: MGTVChannel = MGTVChannel.defaults[0]
     @State private var currentPage: Int = 1
 
-    /// Extra trailing clearance on iPhone Duo unfolded landscape so the system status ring
-    /// and floating vertical tab dock never cover the rightmost cards.
     private var trailingInset: CGFloat {
         layout.posture == .innerLandscapeSplit ? 74 : 16
+    }
+
+    private var isOuterCompact: Bool {
+        layout.posture == .outerCompact
     }
 
     public var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
+                VStack(alignment: .leading, spacing: isOuterCompact ? 14 : 20) {
                     channelBar
-                        .padding(.top, max(layout.topOcclusionInset > 0 ? 6 : 0, 0))
+                        .padding(.top, max(layout.topOcclusionInset > 0 ? 4 : 0, 0))
 
                     let shows = dataService.channelFeeds[selectedChannel.id] ?? []
 
@@ -37,8 +39,8 @@ public struct HomeView: View {
 
                     VStack(alignment: .leading, spacing: 12) {
                         HStack {
-                            Text("\(selectedChannel.title)推荐")
-                                .font(.title3.weight(.bold))
+                            Text("\(selectedChannel.title)热播")
+                                .font(isOuterCompact ? .headline.weight(.bold) : .title3.weight(.bold))
                             Spacer()
                             if dataService.isLoadingChannel {
                                 ProgressView()
@@ -52,11 +54,11 @@ public struct HomeView: View {
                             ? max(4, layout.recommendedGridColumns - 1)
                             : layout.recommendedGridColumns
                         let columns = Array(
-                            repeating: GridItem(.flexible(), spacing: 14),
+                            repeating: GridItem(.flexible(), spacing: isOuterCompact ? 11 : 14),
                             count: gridCount
                         )
 
-                        LazyVGrid(columns: columns, spacing: 18) {
+                        LazyVGrid(columns: columns, spacing: isOuterCompact ? 14 : 18) {
                             ForEach(shows) { show in
                                 Button {
                                     playbackSession.openShow(show)
@@ -75,28 +77,33 @@ public struct HomeView: View {
                                 await dataService.loadChannel(selectedChannel.id, page: currentPage)
                             }
                         } label: {
-                            HStack {
+                            HStack(spacing: 6) {
                                 Spacer()
+                                Image(systemName: "plus.circle")
                                 Text("加载更多\(selectedChannel.title)")
                                     .font(.subheadline.weight(.medium))
                                 Spacer()
                             }
                             .padding(.vertical, 12)
-                            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
+                            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 13, style: .continuous)
+                                    .strokeBorder(.white.opacity(0.1), lineWidth: 0.7)
+                            )
                         }
                         .padding(.leading, 16)
                         .padding(.trailing, trailingInset)
                         .padding(.top, 4)
                     }
                 }
-                .padding(.bottom, 28)
+                .padding(.bottom, playbackSession.isMinimizedMiniPlayer ? 92 : 28)
             }
             .refreshable {
                 currentPage = 1
                 await dataService.loadChannel(selectedChannel.id, page: 1, forceRefresh: true)
             }
-            .navigationTitle("芒多 · \(layout.posture.displayName)")
-            .navigationBarTitleDisplayMode(layout.posture.isUnfoldedOrLarge ? .inline : .large)
+            .navigationTitle(isOuterCompact ? "芒多" : "芒多 · \(layout.posture.displayName)")
+            .navigationBarTitleDisplayMode(.inline)
             .task {
                 await dataService.loadChannel(selectedChannel.id, page: 1)
             }
@@ -105,30 +112,42 @@ public struct HomeView: View {
 
     private var channelBar: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 ForEach(MGTVChannel.defaults) { channel in
                     let isSelected = channel == selectedChannel
                     Button {
-                        selectedChannel = channel
+                        withAnimation(.snappy(duration: 0.2)) {
+                            selectedChannel = channel
+                        }
                         currentPage = 1
                         Task {
                             await dataService.loadChannel(channel.id, page: 1)
                         }
                     } label: {
-                        HStack(spacing: 6) {
+                        HStack(spacing: 5) {
                             Image(systemName: channel.iconSystemName)
-                                .font(.caption)
+                                .font(.caption2)
                             Text(channel.title)
                                 .font(.subheadline.weight(isSelected ? .bold : .medium))
                         }
                         .foregroundStyle(isSelected ? .white : .primary)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
+                        .padding(.horizontal, isOuterCompact ? 12 : 14)
+                        .padding(.vertical, isOuterCompact ? 7 : 8)
                         .background(
                             isSelected
-                                ? AnyShapeStyle(Color.orange.gradient)
+                                ? AnyShapeStyle(
+                                    LinearGradient(
+                                        colors: [Color(red: 1.0, green: 0.50, blue: 0.12), Color(red: 0.94, green: 0.32, blue: 0.06)],
+                                        startPoint: .topLeading,
+                                        endPoint: .bottomTrailing
+                                    )
+                                )
                                 : AnyShapeStyle(.ultraThinMaterial),
                             in: Capsule()
+                        )
+                        .overlay(
+                            Capsule()
+                                .strokeBorder(isSelected ? .white.opacity(0.25) : .white.opacity(0.1), lineWidth: 0.7)
                         )
                     }
                     .buttonStyle(.plain)
@@ -140,17 +159,23 @@ public struct HomeView: View {
     }
 
     private func heroBanner(show: MGTVShow) -> some View {
-        let heroHeight: CGFloat = layout.posture.isUnfoldedOrLarge ? 230 : 190
-        return Button {
-            playbackSession.openShow(show)
-        } label: {
+        let heroHeight: CGFloat = isOuterCompact ? 172 : 240
+        let favored = dataService.isFavorite(show)
+
+        return ZStack(alignment: .bottomLeading) {
+            // Subtle warm cinema glow behind hero card
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .fill(Color.orange.opacity(0.18))
+                .blur(radius: 22)
+                .offset(y: 6)
+
             Color.clear
                 .frame(maxWidth: .infinity)
                 .frame(height: heroHeight)
                 .overlay {
                     CachedMGTVImage(urlString: show.bannerURL) {
                         LinearGradient(
-                            colors: [Color.orange.opacity(0.65), Color.black.opacity(0.92)],
+                            colors: [Color.orange.opacity(0.6), Color.black.opacity(0.92)],
                             startPoint: .topTrailing,
                             endPoint: .bottomLeading
                         )
@@ -159,47 +184,81 @@ public struct HomeView: View {
                 .clipped()
                 .overlay {
                     LinearGradient(
-                        colors: [.clear, .black.opacity(0.86)],
-                        startPoint: .center,
+                        colors: [.black.opacity(0.1), .black.opacity(0.35), .black.opacity(0.90)],
+                        startPoint: .top,
                         endPoint: .bottom
                     )
                 }
                 .overlay(alignment: .bottomLeading) {
-                    HStack(alignment: .bottom) {
-                        VStack(alignment: .leading, spacing: 6) {
-                            if !show.badgeText.isEmpty {
-                                Text(show.badgeText)
-                                    .font(.caption2.weight(.bold))
-                                    .foregroundStyle(.white)
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 3)
-                                    .background(Color.orange, in: Capsule())
+                    HStack(alignment: .bottom, spacing: 10) {
+                        VStack(alignment: .leading, spacing: 5) {
+                            HStack(spacing: 6) {
+                                if !show.badgeText.isEmpty {
+                                    Text(show.badgeText)
+                                        .font(.system(size: 10, weight: .heavy))
+                                        .foregroundStyle(.black)
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 2.5)
+                                        .background(Color(red: 0.99, green: 0.80, blue: 0.34), in: Capsule())
+                                }
+                                if !show.updateInfo.isEmpty {
+                                    Text(show.updateInfo)
+                                        .font(.caption2.weight(.medium))
+                                        .foregroundStyle(.white.opacity(0.85))
+                                }
                             }
                             Text(show.title)
-                                .font(.title2.weight(.bold))
+                                .font(isOuterCompact ? .title3.weight(.bold) : .title2.weight(.bold))
                                 .foregroundStyle(.white)
                                 .lineLimit(1)
                             if !show.subtitle.isEmpty {
                                 Text(show.subtitle)
                                     .font(.caption)
-                                    .foregroundStyle(.white.opacity(0.88))
-                                    .lineLimit(2)
+                                    .foregroundStyle(.white.opacity(0.82))
+                                    .lineLimit(isOuterCompact ? 1 : 2)
                             }
                         }
-                        Spacer(minLength: 12)
-                        Label("立即播放", systemImage: "play.fill")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.black)
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 10)
-                            .background(.white, in: Capsule())
+
+                        Spacer(minLength: 6)
+
+                        HStack(spacing: 8) {
+                            Button {
+                                dataService.toggleFavorite(show)
+                            } label: {
+                                Image(systemName: favored ? "bookmark.fill" : "bookmark")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(favored ? .orange : .white)
+                                    .frame(width: 38, height: 38)
+                                    .background(.ultraThinMaterial, in: Circle())
+                                    .overlay(Circle().strokeBorder(.white.opacity(0.2), lineWidth: 0.8))
+                            }
+                            .buttonStyle(.plain)
+
+                            Button {
+                                playbackSession.openShow(show)
+                            } label: {
+                                Label(isOuterCompact ? "播放" : "立即播放", systemImage: "play.fill")
+                                    .font(.subheadline.weight(.bold))
+                                    .foregroundStyle(.black)
+                                    .padding(.horizontal, isOuterCompact ? 14 : 18)
+                                    .padding(.vertical, 10)
+                                    .background(.white, in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
                     }
-                    .padding(18)
+                    .padding(isOuterCompact ? 14 : 18)
                 }
-                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-                .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 20, style: .continuous)
+                        .strokeBorder(.white.opacity(0.16), lineWidth: 0.9)
+                )
+                .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                .onTapGesture {
+                    playbackSession.openShow(show)
+                }
         }
-        .buttonStyle(.plain)
     }
 
     private var continueWatchingStrip: some View {
@@ -230,7 +289,11 @@ public struct HomeView: View {
                             }
                             .padding(.horizontal, 12)
                             .padding(.vertical, 10)
-                            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
+                            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 13, style: .continuous)
+                                    .strokeBorder(.white.opacity(0.1), lineWidth: 0.7)
+                            )
                         }
                         .buttonStyle(.plain)
                     }

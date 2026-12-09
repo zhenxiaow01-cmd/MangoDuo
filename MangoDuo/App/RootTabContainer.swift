@@ -65,6 +65,20 @@ public struct RootTabContainer: View {
                     .tag(RootDestination.settings)
                 }
 
+                // Floating Liquid Glass Mini-Player bar when minimized (great for outer one-handed browsing)
+                if playbackSession.isMinimizedMiniPlayer, let show = playbackSession.activeShow {
+                    VStack {
+                        Spacer()
+                        MiniPlayerFloatingBar(
+                            show: show,
+                            session: playbackSession,
+                            layout: layout
+                        )
+                    }
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .zIndex(8)
+                }
+
                 // Persistent player overlay keeps AVPlayer / WebKit alive across fold transitions.
                 if playbackSession.isPresentingPlayer {
                     DuoPlayerSceneView(
@@ -79,6 +93,7 @@ public struct RootTabContainer: View {
                 }
             }
             .animation(.easeInOut(duration: 0.22), value: playbackSession.isPresentingPlayer)
+            .animation(.spring(duration: 0.28), value: playbackSession.isMinimizedMiniPlayer)
         }
     }
 }
@@ -193,5 +208,75 @@ private struct ContinueWatchingCard: View {
                 .lineLimit(1)
         }
         .frame(width: 220)
+    }
+}
+
+/// Sleek Liquid Glass floating mini-player bar allowing users to browse or search
+/// one-handed on the outer screen (or inner screen) without interrupting active playback.
+private struct MiniPlayerFloatingBar: View {
+    let show: MGTVShow
+    @ObservedObject var session: PlaybackSessionStore
+    let layout: DuoResolvedLayout
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Color.clear
+                .frame(width: 44, height: 32)
+                .overlay {
+                    CachedMGTVImage(urlString: show.coverURL) {
+                        Color.orange.opacity(0.45)
+                    }
+                }
+                .clipped()
+                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(show.title)
+                    .font(.caption.weight(.bold))
+                    .lineLimit(1)
+                Text(session.currentEpisode?.displayTitle ?? "正在播放")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+
+            Spacer(minLength: 4)
+
+            Button {
+                session.togglePlayPause()
+            } label: {
+                Image(systemName: session.isPlaying ? "pause.fill" : "play.fill")
+                    .font(.callout.weight(.bold))
+                    .foregroundStyle(.orange)
+                    .frame(width: 34, height: 34)
+                    .background(.white.opacity(0.1), in: Circle())
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                session.dismissPlayer(keepAudioInBackground: false)
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 28, height: 28)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(.white.opacity(0.18), lineWidth: 0.8)
+        )
+        .shadow(color: .black.opacity(0.35), radius: 12, x: 0, y: 4)
+        .padding(.leading, 14)
+        .padding(.trailing, layout.posture == .innerLandscapeSplit ? 78 : 14)
+        .padding(.bottom, layout.posture == .innerLandscapeSplit ? 16 : 60)
+        .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .onTapGesture {
+            session.expandFromMiniPlayer()
+        }
     }
 }

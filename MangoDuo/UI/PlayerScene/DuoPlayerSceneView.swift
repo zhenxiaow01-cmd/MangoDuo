@@ -1,10 +1,10 @@
 import SwiftUI
 
 /// Master iPhone Duo adaptive player scene:
-/// - Unfolded Landscape: Left ~66% Cinema Player + Right ~34% Liquid Glass Episodes/Comments/Settings Panel
-/// - Half-Folded Tabletop: Top Cinema Player strictly above crease + Bottom TabletopControlDeck below crease
+/// - Unfolded Landscape: Left ~62% Cinema Player + Right ~38% Liquid Glass Panel (with trailing Duo status ring clearance)
+/// - Half-Folded Tabletop: Top Cinema Player strictly above crease + Bottom OLED TabletopControlDeck below crease
 /// - Half-Folded Book: Left Cinema Player + Right Panel separated by vertical crease
-/// - Unfolded Portrait / Outer Compact: Top 16:9 Player + Bottom Panel; folding mid-video keeps playback alive
+/// - Unfolded Portrait / Outer Compact: Top 16:9 Player + Bottom thumb-friendly panel; supports minimizing to MiniPlayer
 public struct DuoPlayerSceneView: View {
     public let layout: DuoResolvedLayout
     @ObservedObject var postureStore: DuoPostureStore
@@ -15,11 +15,12 @@ public struct DuoPlayerSceneView: View {
     @State private var showControls: Bool = true
     @State private var isFullScreenExpanded: Bool = false
     @State private var selectedPanelTab: SidePanelTab = .episodes
+    @State private var autoHideTask: Task<Void, Never>? = nil
 
     private enum SidePanelTab: String, CaseIterable {
         case episodes = "选集"
-        case comments = "评论与弹幕"
-        case info = "清晰度与信息"
+        case comments = "评论弹幕"
+        case info = "画质详情"
     }
 
     public var body: some View {
@@ -36,13 +37,28 @@ public struct DuoPlayerSceneView: View {
             }
         }
         .ignoresSafeArea(edges: isFullScreenExpanded || session.isCleanScreen ? .all : [.top])
+        .onAppear { scheduleControlsAutoHide() }
+        .onChange(of: showControls) { _, visible in
+            if visible { scheduleControlsAutoHide() }
+        }
+    }
+
+    private func scheduleControlsAutoHide() {
+        autoHideTask?.cancel()
+        guard session.activeEngine == .nativeAVPlayer, showControls else { return }
+        autoHideTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 4_200_000_000)
+            guard !Task.isCancelled, session.isPlaying else { return }
+            withAnimation(.easeInOut(duration: 0.25)) {
+                showControls = false
+            }
+        }
     }
 
     private var videoStageView: some View {
         ZStack {
             AmbientLightView(color: session.ambientColor, level: preferences.ambientLight)
 
-            // Dual-engine video surface
             Group {
                 switch session.activeEngine {
                 case .nativeAVPlayer:
@@ -61,7 +77,6 @@ public struct DuoPlayerSceneView: View {
                 }
             }
 
-            // 120Hz SwiftUI Canvas Danmaku Layer (hidden in clean-screen mode)
             if !session.isCleanScreen {
                 DanmakuCanvasView(
                     items: session.danmakuItems,
@@ -73,7 +88,6 @@ public struct DuoPlayerSceneView: View {
                 )
             }
 
-            // Gesture overlay (active for native AVPlayer; in WebKit fallback keep touch pass-through except top chrome)
             if session.activeEngine == .nativeAVPlayer {
                 PlayerGestureOverlay(
                     session: session,
@@ -82,7 +96,6 @@ public struct DuoPlayerSceneView: View {
                 )
             }
 
-            // Clean screen minimal exit button (DouDuo style)
             if session.isCleanScreen {
                 VStack {
                     HStack {
@@ -95,9 +108,10 @@ public struct DuoPlayerSceneView: View {
                                 .foregroundStyle(.white)
                                 .padding(10)
                                 .background(.ultraThinMaterial, in: Circle())
+                                .overlay(Circle().strokeBorder(.white.opacity(0.18), lineWidth: 0.8))
                         }
                         .padding(.top, max(layout.topOcclusionInset + 8, 16))
-                        .padding(.trailing, 16)
+                        .padding(.trailing, isFullScreenExpanded ? 74 : 16)
                     }
                     Spacer()
                 }
@@ -120,8 +134,9 @@ public struct DuoPlayerSceneView: View {
                         .foregroundStyle(.white)
                         .padding(.horizontal, 14)
                         .padding(.vertical, 8)
-                        .background(.black.opacity(0.75), in: Capsule())
-                        .padding(.bottom, 54)
+                        .background(.ultraThinMaterial, in: Capsule())
+                        .overlay(Capsule().strokeBorder(.white.opacity(0.16), lineWidth: 0.8))
+                        .padding(.bottom, 58)
                 }
                 .allowsHitTesting(false)
             }
@@ -129,17 +144,21 @@ public struct DuoPlayerSceneView: View {
     }
 
     private var playerChromeOverlay: some View {
-        VStack(spacing: 0) {
-            // Top bar avoiding inner camera occlusion
-            HStack(spacing: 12) {
+        let topTrailingPadding: CGFloat = (isFullScreenExpanded && layout.posture == .innerLandscapeSplit) ? 74 : 14
+
+        return VStack(spacing: 0) {
+            // Top bar with minimize-to-miniplayer + close + PiP + AirPlay + clean screen + expand
+            HStack(spacing: 8) {
+                Button {
+                    session.minimizeToMiniPlayer()
+                } label: {
+                    glassIconButton("chevron.down")
+                }
+
                 Button {
                     session.dismissPlayer(keepAudioInBackground: preferences.backgroundAudioEnabled)
                 } label: {
-                    Image(systemName: "chevron.backward")
-                        .font(.headline)
-                        .foregroundStyle(.white)
-                        .padding(8)
-                        .background(.black.opacity(0.45), in: Circle())
+                    glassIconButton("xmark")
                 }
 
                 VStack(alignment: .leading, spacing: 2) {
@@ -149,36 +168,31 @@ public struct DuoPlayerSceneView: View {
                         .lineLimit(1)
                     if let ep = session.currentEpisode {
                         let qualitySuffix = session.selectedStream.map { " · \($0.qualityName)" } ?? ""
-                        Text("\(ep.displayTitle)\(qualitySuffix) · \(session.activeEngine.rawValue)")
+                        Text("\(ep.displayTitle)\(qualitySuffix)")
                             .font(.caption2)
                             .foregroundStyle(.white.opacity(0.82))
                             .lineLimit(1)
                     }
                 }
 
-                Spacer()
+                Spacer(minLength: 8)
 
                 if session.activeEngine == .nativeAVPlayer {
                     AirPlayRoutePickerButton()
-                        .frame(width: 28, height: 28)
+                        .frame(width: 30, height: 30)
+                        .background(.ultraThinMaterial, in: Circle())
 
                     Button {
                         session.togglePictureInPicture()
                     } label: {
-                        Image(systemName: "pip.enter")
-                            .foregroundStyle(.white)
-                            .padding(7)
-                            .background(.black.opacity(0.45), in: Circle())
+                        glassIconButton("pip.enter")
                     }
                 }
 
                 Button {
                     withAnimation { session.isCleanScreen.toggle() }
                 } label: {
-                    Image(systemName: "eye.slash")
-                        .foregroundStyle(.white)
-                        .padding(7)
-                        .background(.black.opacity(0.45), in: Circle())
+                    glassIconButton("eye.slash")
                 }
 
                 Button {
@@ -186,35 +200,39 @@ public struct DuoPlayerSceneView: View {
                         isFullScreenExpanded.toggle()
                     }
                 } label: {
-                    Image(systemName: isFullScreenExpanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
-                        .foregroundStyle(.white)
-                        .padding(7)
-                        .background(.black.opacity(0.45), in: Circle())
+                    glassIconButton(isFullScreenExpanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
                 }
             }
-            .padding(.horizontal, 14)
+            .padding(.leading, 14)
+            .padding(.trailing, topTrailingPadding)
             .padding(.top, max(layout.topOcclusionInset + 8, 12))
             .padding(.bottom, 10)
             .background(
-                LinearGradient(colors: [.black.opacity(0.72), .clear], startPoint: .top, endPoint: .bottom)
+                LinearGradient(colors: [.black.opacity(0.75), .clear], startPoint: .top, endPoint: .bottom)
             )
 
             Spacer()
 
-            // In half-fold tabletop mode, transport controls live cleanly on the lower deck below the crease!
+            // Bottom transport bar (hidden in tabletop mode since controls live on lower OLED deck!)
             if !layout.posture.isHalfFolded && session.activeEngine == .nativeAVPlayer {
                 VStack(spacing: 6) {
                     Slider(
                         value: Binding(
                             get: { session.currentTime },
-                            set: { session.seek(to: $0) }
+                            set: {
+                                session.seek(to: $0)
+                                scheduleControlsAutoHide()
+                            }
                         ),
                         in: 0...max(session.duration, 1)
                     )
                     .tint(.orange)
 
-                    HStack(spacing: 16) {
-                        Button { session.togglePlayPause() } label: {
+                    HStack(spacing: 12) {
+                        Button {
+                            session.togglePlayPause()
+                            scheduleControlsAutoHide()
+                        } label: {
                             Image(systemName: session.isPlaying ? "pause.fill" : "play.fill")
                                 .font(.title3)
                                 .foregroundStyle(.white)
@@ -227,10 +245,32 @@ public struct DuoPlayerSceneView: View {
                         }
 
                         Text("\(PlayerGestureOverlay.formatTime(session.currentTime)) / \(PlayerGestureOverlay.formatTime(session.duration))")
-                            .font(.caption.monospacedDigit())
+                            .font(.caption2.monospacedDigit())
                             .foregroundStyle(.white.opacity(0.9))
 
-                        Spacer()
+                        Spacer(minLength: 4)
+
+                        // One-tap VIP Quality Pill right on the player bar!
+                        if let streams = session.resolvedPlayback?.streams, !streams.isEmpty {
+                            Menu {
+                                ForEach(streams) { s in
+                                    Button {
+                                        session.switchQuality(s)
+                                    } label: {
+                                        let suffix = s.isVIPLocked ? " (需VIP)" : (session.selectedStream?.id == s.id ? " ✓" : "")
+                                        Text("\(s.qualityName)\(suffix)")
+                                    }
+                                }
+                            } label: {
+                                Text(session.selectedStream?.qualityName ?? "清晰度")
+                                    .font(.caption2.weight(.bold))
+                                    .foregroundStyle(.orange)
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 5)
+                                    .background(.ultraThinMaterial, in: Capsule())
+                                    .overlay(Capsule().strokeBorder(.orange.opacity(0.45), lineWidth: 0.8))
+                            }
+                        }
 
                         Menu {
                             ForEach([0.75, 1.0, 1.25, 1.5, 2.0], id: \.self) { r in
@@ -240,33 +280,45 @@ public struct DuoPlayerSceneView: View {
                             }
                         } label: {
                             Text("\(String(format: "%.2g", session.playbackRate))x")
-                                .font(.caption.weight(.bold))
+                                .font(.caption2.weight(.bold))
                                 .foregroundStyle(.white)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
-                                .background(.white.opacity(0.2), in: Capsule())
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 5)
+                                .background(.ultraThinMaterial, in: Capsule())
+                                .overlay(Capsule().strokeBorder(.white.opacity(0.16), lineWidth: 0.7))
                         }
 
                         Button {
                             preferences.danmakuEnabled.toggle()
                         } label: {
                             Text(preferences.danmakuEnabled ? "弹开" : "弹关")
-                                .font(.caption.weight(.bold))
-                                .foregroundStyle(preferences.danmakuEnabled ? .orange : .white.opacity(0.7))
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
-                                .background(.white.opacity(0.18), in: Capsule())
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(preferences.danmakuEnabled ? .orange : .white.opacity(0.75))
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 5)
+                                .background(.ultraThinMaterial, in: Capsule())
+                                .overlay(Capsule().strokeBorder(.white.opacity(0.16), lineWidth: 0.7))
                         }
                     }
                 }
-                .padding(.horizontal, 14)
+                .padding(.leading, 14)
+                .padding(.trailing, topTrailingPadding)
                 .padding(.bottom, 12)
                 .padding(.top, 16)
                 .background(
-                    LinearGradient(colors: [.clear, .black.opacity(0.78)], startPoint: .top, endPoint: .bottom)
+                    LinearGradient(colors: [.clear, .black.opacity(0.82)], startPoint: .top, endPoint: .bottom)
                 )
             }
         }
+    }
+
+    private func glassIconButton(_ systemName: String) -> some View {
+        Image(systemName: systemName)
+            .font(.footnote.weight(.semibold))
+            .foregroundStyle(.white)
+            .frame(width: 32, height: 32)
+            .background(.ultraThinMaterial, in: Circle())
+            .overlay(Circle().strokeBorder(.white.opacity(0.16), lineWidth: 0.8))
     }
 
     @ViewBuilder
@@ -275,6 +327,15 @@ public struct DuoPlayerSceneView: View {
         case .halfFoldTabletop:
             TabletopControlDeck(session: session, preferences: preferences)
         default:
+            let trailingGap: CGFloat = layout.posture == .innerLandscapeSplit ? 62 : 0
+            let epStyle: EpisodeGridStyle = {
+                switch layout.posture {
+                case .outerCompact: return .outerOneHanded
+                case .innerLandscapeSplit: return .innerSidePanel
+                default: return .standard
+                }
+            }()
+
             VStack(spacing: 0) {
                 HStack(spacing: 10) {
                     Picker("", selection: $selectedPanelTab) {
@@ -298,22 +359,22 @@ public struct DuoPlayerSceneView: View {
                     }
                 }
                 .padding(.top, 12)
-                .padding(.bottom, 12)
+                .padding(.bottom, 10)
                 .padding(.leading, 12)
-                .padding(.trailing, layout.posture == .innerLandscapeSplit ? 70 : 12)
+                .padding(.trailing, 12 + trailingGap)
 
                 Divider()
 
                 switch selectedPanelTab {
                 case .episodes:
-                    EpisodeGridPanel(session: session, compactGrid: layout.posture == .innerLandscapeSplit)
-                        .padding(.trailing, layout.posture == .innerLandscapeSplit ? 58 : 0)
+                    EpisodeGridPanel(session: session, layoutStyle: epStyle)
+                        .padding(.trailing, trailingGap)
                 case .comments:
                     CommentListPanel(session: session)
-                        .padding(.trailing, layout.posture == .innerLandscapeSplit ? 58 : 0)
+                        .padding(.trailing, trailingGap)
                 case .info:
                     streamAndInfoPanel
-                        .padding(.trailing, layout.posture == .innerLandscapeSplit ? 58 : 0)
+                        .padding(.trailing, trailingGap)
                 }
             }
             .background(Color(uiColor: .systemBackground))
@@ -336,18 +397,20 @@ public struct DuoPlayerSceneView: View {
                 }
 
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("清晰度选择")
-                        .font(.headline)
+                    HStack {
+                        Text("清晰度选择")
+                            .font(.headline)
+                        Spacer()
+                        Text("首选：\(preferences.preferredQualityName)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
 
                     if let streams = session.resolvedPlayback?.streams, !streams.isEmpty {
                         ForEach(streams) { stream in
                             let selected = session.selectedStream?.id == stream.id
                             Button {
-                                if stream.isVIPLocked {
-                                    session.showToast("该清晰度需先在「设置」中登录芒果 VIP 账号")
-                                } else {
-                                    session.switchQuality(stream)
-                                }
+                                session.switchQuality(stream)
                             } label: {
                                 HStack {
                                     Text(stream.qualityName)
@@ -379,7 +442,7 @@ public struct DuoPlayerSceneView: View {
                             .buttonStyle(.plain)
                         }
                     } else {
-                        Text("当前通过 WebKit 兼容引擎直播官网播放器，可在视频画面内直接切换清晰度。")
+                        Text("当前通过 WebKit 移动兼容引擎播放，可在视频画面内直接切换清晰度。")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }

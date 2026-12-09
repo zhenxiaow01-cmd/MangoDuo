@@ -20,6 +20,7 @@ public final class PlaybackSessionStore: ObservableObject {
     @Published public var selectedStream: MGTVStreamOption? = nil
     @Published public var activeEngine: ActivePlaybackEngine = .nativeAVPlayer
     @Published public var isPresentingPlayer: Bool = false
+    @Published public var isMinimizedMiniPlayer: Bool = false
 
     @Published public var isPlaying: Bool = false
     @Published public var isBuffering: Bool = false
@@ -77,6 +78,7 @@ public final class PlaybackSessionStore: ObservableObject {
 
     public func openShow(_ show: MGTVShow, resumeSeconds: Double = 0) {
         activeShow = show
+        isMinimizedMiniPlayer = false
         isPresentingPlayer = true
         isBuffering = true
         comments = []
@@ -142,7 +144,8 @@ public final class PlaybackSessionStore: ObservableObject {
         case .webKitCompatible:
             activateWebKitFallback(urlString: resolved.webPageURL, startAt: seconds)
         case .nativePreferred, .auto:
-            if !resolved.requiresWebKitFallback, let stream = resolved.preferredNativeStream {
+            let chosen = selectPreferredStream(from: resolved)
+            if !resolved.requiresWebKitFallback, let stream = chosen {
                 startNativeAVPlayer(stream: stream, headers: resolved.headers, startAt: seconds, allowFallback: preferences.enginePreference == .auto, webURL: resolved.webPageURL)
             } else {
                 activateWebKitFallback(urlString: resolved.webPageURL, startAt: seconds)
@@ -154,14 +157,29 @@ public final class PlaybackSessionStore: ObservableObject {
 
     public func switchQuality(_ stream: MGTVStreamOption) {
         guard let resolved = resolvedPlayback else { return }
+        if stream.isVIPLocked {
+            showToast("该清晰度需先在「设置」登录芒果 VIP 账号")
+            return
+        }
         let resume = currentTime
         selectedStream = stream
+        preferences.preferredQualityName = stream.qualityName
         if stream.isDRM {
             activateWebKitFallback(urlString: resolved.webPageURL, startAt: resume)
         } else {
             startNativeAVPlayer(stream: stream, headers: resolved.headers, startAt: resume, allowFallback: true, webURL: resolved.webPageURL)
         }
-        showToast("已切换清晰度：\(stream.qualityName)")
+        showToast("已切换并记住清晰度：\(stream.qualityName)")
+    }
+
+    private func selectPreferredStream(from resolved: MGTVResolvedPlayback) -> MGTVStreamOption? {
+        let unlocked = resolved.streams.filter { !$0.isDRM && !$0.isVIPLocked && !$0.url.isEmpty }
+        guard !unlocked.isEmpty else { return nil }
+        let pref = preferences.preferredQualityName
+        if pref != "自动最高", let exact = unlocked.first(where: { $0.qualityName == pref || $0.qualityName.contains(pref) }) {
+            return exact
+        }
+        return unlocked.first
     }
 
     public func toggleEngineManually() {
@@ -268,11 +286,23 @@ public final class PlaybackSessionStore: ObservableObject {
         showToast("弹幕已发送")
     }
 
+    public func minimizeToMiniPlayer() {
+        isPresentingPlayer = false
+        isMinimizedMiniPlayer = true
+        isCleanScreen = false
+    }
+
+    public func expandFromMiniPlayer() {
+        isMinimizedMiniPlayer = false
+        isPresentingPlayer = true
+    }
+
     public func dismissPlayer(keepAudioInBackground: Bool = false) {
         if !keepAudioInBackground {
             pause()
         }
         isPresentingPlayer = false
+        isMinimizedMiniPlayer = false
         isCleanScreen = false
     }
 

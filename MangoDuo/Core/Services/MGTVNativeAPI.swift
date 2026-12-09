@@ -159,8 +159,8 @@ public final class MGTVNativeAPI {
         let suuid = UUID().uuidString.lowercased()
 
         do {
-            // Step 1: player/video -> pm2
-            let videoURL = "https://pcweb.api.mgtv.com/player/video?did=\(deviceId)&suuid=\(suuid)&cxid=&tk2=\(tk2)&video_id=\(videoId)&type=pch5"
+            // Step 1: player/video -> pm2 (include _support=10000000 & allowedRC=1 to unlock VIP 1080P/4K tiers when logged in)
+            let videoURL = "https://pcweb.api.mgtv.com/player/video?did=\(deviceId)&suuid=\(suuid)&cxid=&tk2=\(tk2)&video_id=\(videoId)&type=pch5&_support=10000000&allowedRC=1"
             let videoData = try await fetchData(urlString: videoURL, includeCookies: true)
             guard let vRoot = try JSONSerialization.jsonObject(with: videoData) as? [String: Any],
                   let vData = vRoot["data"] as? [String: Any],
@@ -172,8 +172,8 @@ public final class MGTVNativeAPI {
             let resolvedTitle = ((vData["info"] as? [String: Any])?["title"] as? String) ?? title
             let encodedPM2 = pm2.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? pm2
 
-            // Step 2: player/getSource -> dispatch stream URLs
-            let sourceURL = "https://pcweb.api.mgtv.com/player/getSource?_support=10000000&tk2=\(tk2)&pm2=\(encodedPM2)&video_id=\(videoId)&type=pch5&src=intranet"
+            // Step 2: player/getSource -> dispatch stream URLs (with user VIP cookies)
+            let sourceURL = "https://pcweb.api.mgtv.com/player/getSource?_support=10000000&allowedRC=1&tk2=\(tk2)&pm2=\(encodedPM2)&video_id=\(videoId)&type=pch5&src=intranet"
             let sourceData = try await fetchData(urlString: sourceURL, includeCookies: true)
             let intermediate = MGTVResponseParser.parsePlayback(
                 from: sourceData,

@@ -38,6 +38,12 @@ public struct SettingsView: View {
                 }
 
                 Section("播放引擎与增强") {
+                    Picker("默认首选清晰度", selection: $preferences.preferredQualityName) {
+                        ForEach(["自动最高", "4K 臻彩", "蓝光 1080P", "超清 720P", "高清", "标清"], id: \.self) { q in
+                            Text(q).tag(q)
+                        }
+                    }
+
                     Picker("播放引擎策略", selection: $preferences.enginePreference) {
                         ForEach(PlaybackEnginePreference.allCases) { mode in
                             Text(mode.rawValue).tag(mode)
@@ -95,7 +101,7 @@ public struct SettingsView: View {
                 }
 
                 Section("关于芒多 (MangoDuo)") {
-                    LabeledContent("版本", value: "0.1.1 (iOS 27.2 SDK)")
+                    LabeledContent("版本", value: "0.2.0 (iOS 27.2 SDK)")
                     Text("非官方开源第三方客户端，参考 DouDuo / GuoDuo 折叠屏适配理念。不存储内容、不绕过会员与版权保护，仅用于个人学习与 iPhone Duo 大屏体验优化。")
                         .font(.caption)
                         .foregroundStyle(.secondary)

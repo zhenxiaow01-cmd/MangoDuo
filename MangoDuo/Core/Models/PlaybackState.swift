@@ -71,6 +71,7 @@ public final class PlayerUserPreferences: ObservableObject {
         static let danmakuFontSize = "md.danmakuFontSize"
         static let danmakuAreaFraction = "md.danmakuAreaFraction"
         static let defaultPlaybackRate = "md.defaultRate"
+        static let preferredQuality = "md.preferredQuality"
     }
 
     @Published public var enginePreference: PlaybackEnginePreference {
@@ -106,6 +107,9 @@ public final class PlayerUserPreferences: ObservableObject {
     @Published public var defaultPlaybackRate: Double {
         didSet { UserDefaults.standard.set(defaultPlaybackRate, forKey: Keys.defaultPlaybackRate) }
     }
+    @Published public var preferredQualityName: String {
+        didSet { UserDefaults.standard.set(preferredQualityName, forKey: Keys.preferredQuality) }
+    }
 
     public init() {
         let ud = UserDefaults.standard
@@ -120,5 +124,6 @@ public final class PlayerUserPreferences: ObservableObject {
         self.danmakuFontSize = ud.object(forKey: Keys.danmakuFontSize) as? Double ?? 16
         self.danmakuAreaFraction = ud.object(forKey: Keys.danmakuAreaFraction) as? Double ?? 0.45
         self.defaultPlaybackRate = ud.object(forKey: Keys.defaultPlaybackRate) as? Double ?? 1.0
+        self.preferredQualityName = ud.string(forKey: Keys.preferredQuality) ?? "自动最高"
     }
 }
