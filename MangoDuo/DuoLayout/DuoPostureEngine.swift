@@ -54,7 +54,7 @@ public struct DuoHingeObserverModifier: ViewModifier {
                 case .fullyOpen:
                     partial = false
                     label = "完全展开 (\(Int(degrees.rounded()))°)"
-                @unknown default:
+                default:
                     partial = degrees > 30 && degrees < 155
                     label = "展开中 (\(Int(degrees.rounded()))°)"
                 }
