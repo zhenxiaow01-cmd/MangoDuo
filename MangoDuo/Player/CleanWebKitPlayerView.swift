@@ -1,8 +1,10 @@
 import SwiftUI
 import WebKit
 
-/// Manages the CSS-cleaned WebKit video player used automatically when a Mango TV episode
-/// uses FairPlay/DRM or custom encrypted MSE chunks that standalone AVPlayer cannot open.
+/// Manages the CSS-cleaned Mobile H5 WebKit player used automatically if an episode
+/// requires DRM or fails direct AVPlayer HLS playback.
+/// Uses native iOS Mobile Safari mode (NOT desktop macOS UA) so Mango TV serves
+/// native iOS HLS `<video>` instead of desktop MSE (preventing error 3.300101.500001.5).
 @MainActor
 public final class CleanWebKitPlayerController: NSObject, ObservableObject {
     public let webView: WKWebView
@@ -15,7 +17,7 @@ public final class CleanWebKitPlayerController: NSObject, ObservableObject {
         config.allowsInlineMediaPlayback = true
         config.allowsPictureInPictureMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = []
-        config.defaultWebpagePreferences.preferredContentMode = .desktop
+        config.defaultWebpagePreferences.preferredContentMode = .mobile
 
         let script = WKUserScript(
             source: MGTVWebBridge.loadBridgeScriptSource(),
@@ -25,7 +27,7 @@ public final class CleanWebKitPlayerController: NSObject, ObservableObject {
         config.userContentController.addUserScript(script)
 
         self.webView = WKWebView(frame: .zero, configuration: config)
-        self.webView.customUserAgent = MGTVWebBridge.desktopSafariUA
+        // Use system native iOS Safari UA so Mango TV serves native HLS playback on iOS.
         self.webView.isOpaque = false
         self.webView.backgroundColor = .black
         self.webView.scrollView.isScrollEnabled = false
@@ -37,11 +39,12 @@ public final class CleanWebKitPlayerController: NSObject, ObservableObject {
 
     public func load(urlString: String, aspect: VideoAspectPreference) {
         currentAspect = aspect
-        guard urlString != lastLoadedURL, let url = URL(string: urlString) else {
+        let mobileURL = urlString.replacingOccurrences(of: "://www.mgtv.com/", with: "://m.mgtv.com/")
+        guard mobileURL != lastLoadedURL, let url = URL(string: mobileURL) else {
             applyCleanLayout()
             return
         }
-        lastLoadedURL = urlString
+        lastLoadedURL = mobileURL
         webView.load(URLRequest(url: url))
     }
 
@@ -83,9 +86,9 @@ extension CleanWebKitPlayerController: WKNavigationDelegate {
     nonisolated public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         Task { @MainActor in
             self.applyCleanLayout()
-            // Re-apply shortly after SPA hydration completes.
             try? await Task.sleep(nanoseconds: 1_200_000_000)
             self.applyCleanLayout()
+            self.play()
         }
     }
 }

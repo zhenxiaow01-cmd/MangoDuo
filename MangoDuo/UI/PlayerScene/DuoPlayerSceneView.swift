@@ -148,9 +148,10 @@ public struct DuoPlayerSceneView: View {
                         .foregroundStyle(.white)
                         .lineLimit(1)
                     if let ep = session.currentEpisode {
-                        Text("\(ep.title) · \(session.activeEngine.rawValue)")
+                        let qualitySuffix = session.selectedStream.map { " · \($0.qualityName)" } ?? ""
+                        Text("\(ep.displayTitle)\(qualitySuffix) · \(session.activeEngine.rawValue)")
                             .font(.caption2)
-                            .foregroundStyle(.white.opacity(0.8))
+                            .foregroundStyle(.white.opacity(0.82))
                             .lineLimit(1)
                     }
                 }
@@ -296,17 +297,23 @@ public struct DuoPlayerSceneView: View {
                         }
                     }
                 }
-                .padding(12)
+                .padding(.top, 12)
+                .padding(.bottom, 12)
+                .padding(.leading, 12)
+                .padding(.trailing, layout.posture == .innerLandscapeSplit ? 70 : 12)
 
                 Divider()
 
                 switch selectedPanelTab {
                 case .episodes:
                     EpisodeGridPanel(session: session, compactGrid: layout.posture == .innerLandscapeSplit)
+                        .padding(.trailing, layout.posture == .innerLandscapeSplit ? 58 : 0)
                 case .comments:
                     CommentListPanel(session: session)
+                        .padding(.trailing, layout.posture == .innerLandscapeSplit ? 58 : 0)
                 case .info:
                     streamAndInfoPanel
+                        .padding(.trailing, layout.posture == .innerLandscapeSplit ? 58 : 0)
                 }
             }
             .background(Color(uiColor: .systemBackground))
@@ -336,12 +343,24 @@ public struct DuoPlayerSceneView: View {
                         ForEach(streams) { stream in
                             let selected = session.selectedStream?.id == stream.id
                             Button {
-                                session.switchQuality(stream)
+                                if stream.isVIPLocked {
+                                    session.showToast("该清晰度需先在「设置」中登录芒果 VIP 账号")
+                                } else {
+                                    session.switchQuality(stream)
+                                }
                             } label: {
                                 HStack {
                                     Text(stream.qualityName)
                                         .font(.subheadline.weight(.medium))
-                                    if stream.isDRM {
+                                        .foregroundStyle(stream.isVIPLocked ? .secondary : .primary)
+                                    if stream.isVIPLocked {
+                                        Text("需 VIP")
+                                            .font(.caption2.weight(.bold))
+                                            .foregroundStyle(.black)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(Color.yellow, in: Capsule())
+                                    } else if stream.isDRM {
                                         Text("DRM")
                                             .font(.caption2.weight(.bold))
                                             .padding(.horizontal, 6)

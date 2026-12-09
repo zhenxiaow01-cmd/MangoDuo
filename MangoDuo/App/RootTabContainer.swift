@@ -159,24 +159,18 @@ private struct ContinueWatchingCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             ZStack(alignment: .bottomLeading) {
-                RoundedRectangle(cornerRadius: 12)
-                    .fill(
-                        LinearGradient(
-                            colors: [Color.orange.opacity(0.45), Color.black.opacity(0.85)],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
+                Color.clear
+                    .frame(width: 220, height: 124)
                     .overlay {
-                        if let url = URL(string: record.coverURL), !record.coverURL.isEmpty {
-                            AsyncImage(url: url) { image in
-                                image.resizable().scaledToFill()
-                            } placeholder: {
-                                Color.clear
-                            }
+                        CachedMGTVImage(urlString: record.coverURL) {
+                            LinearGradient(
+                                colors: [Color.orange.opacity(0.45), Color.black.opacity(0.85)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
                         }
                     }
-                    .frame(width: 220, height: 124)
+                    .clipped()
                     .clipShape(RoundedRectangle(cornerRadius: 12))
 
                 GeometryReader { geo in

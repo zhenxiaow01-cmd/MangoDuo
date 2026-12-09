@@ -9,8 +9,13 @@ public struct SearchView: View {
     @State private var query: String = ""
     @State private var results: [MGTVShow] = []
     @State private var isSearching: Bool = false
+    @State private var hasSearched: Bool = false
 
-    private let hotKeywords = ["大侦探", "乘风", "披荆斩棘", "歌手", "你好星期六", "密室大逃脱", "花儿与少年", "声生不息"]
+    private let hotKeywords = ["后会友期", "大侦探", "乘风", "披荆斩棘", "歌手", "你好星期六", "密室大逃脱", "花儿与少年"]
+
+    private var trailingInset: CGFloat {
+        layout.posture == .innerLandscapeSplit ? 74 : 16
+    }
 
     public var body: some View {
         NavigationStack {
@@ -18,7 +23,7 @@ public struct SearchView: View {
                 if layout.posture == .innerLandscapeSplit {
                     HStack(spacing: 0) {
                         sidebarPanel
-                            .frame(width: 260)
+                            .frame(width: 240)
                         Divider()
                         resultsPanel
                             .frame(maxWidth: .infinity)
@@ -26,9 +31,20 @@ public struct SearchView: View {
                 } else {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 20) {
-                            if results.isEmpty && !isSearching {
+                            if !hasSearched && !isSearching {
                                 discoveryContent
                                     .padding(.horizontal)
+                            } else if isSearching {
+                                ProgressView("正在搜索...")
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.top, 60)
+                            } else if results.isEmpty {
+                                ContentUnavailableView(
+                                    "未找到「\(query)」相关内容",
+                                    systemImage: "magnifyingglass",
+                                    description: Text("请尝试更简短的关键词，或直接粘贴芒果TV分享链接")
+                                )
+                                .padding(.top, 40)
                             } else {
                                 resultsGrid
                                     .padding(.horizontal)
@@ -40,6 +56,12 @@ public struct SearchView: View {
             }
             .navigationTitle("搜索芒果TV")
             .searchable(text: $query, prompt: "搜综艺、剧集、明星或粘贴芒果链接")
+            .onChange(of: query) { _, newValue in
+                if newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    hasSearched = false
+                    results = []
+                }
+            }
             .onSubmit(of: .search) {
                 runSearch(query)
             }
@@ -56,18 +78,27 @@ public struct SearchView: View {
     private var resultsPanel: some View {
         ScrollView {
             if isSearching {
-                ProgressView("正在搜索...")
+                ProgressView("正在搜索「\(query)」...")
                     .padding(.top, 80)
-            } else if results.isEmpty {
+            } else if !hasSearched {
                 ContentUnavailableView(
-                    "输入关键词开始搜索",
+                    "输入关键词或点击左侧热搜",
                     systemImage: "magnifyingglass",
                     description: Text("展开内屏支持左侧热搜历史、右侧结果网格联动浏览")
                 )
                 .padding(.top, 60)
+            } else if results.isEmpty {
+                ContentUnavailableView(
+                    "未找到「\(query)」相关内容",
+                    systemImage: "film.stack",
+                    description: Text("换个关键词试试，或直接粘贴芒果TV视频链接直达")
+                )
+                .padding(.top, 60)
             } else {
                 resultsGrid
-                    .padding()
+                    .padding(.leading, 16)
+                    .padding(.trailing, trailingInset)
+                    .padding(.vertical, 16)
             }
         }
     }
@@ -104,7 +135,7 @@ public struct SearchView: View {
     }
 
     private var resultsGrid: some View {
-        let cols = max(2, layout.posture == .innerLandscapeSplit ? layout.recommendedGridColumns - 1 : layout.recommendedGridColumns)
+        let cols = layout.posture == .innerLandscapeSplit ? 3 : max(2, layout.recommendedGridColumns)
         let columns = Array(repeating: GridItem(.flexible(), spacing: 14), count: cols)
         return LazyVGrid(columns: columns, spacing: 16) {
             ForEach(results) { show in
@@ -122,40 +153,28 @@ public struct SearchView: View {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
 
-        // Support directly pasting a Mango TV share URL like https://www.mgtv.com/b/338492/17884122.html
-        if let directShow = parseDirectMangoURL(trimmed) {
-            playbackSession.openShow(directShow)
+        if let ids = MGTVResponseParser.extractMangoIDs(from: trimmed) {
+            let direct = MGTVShow(
+                clipId: ids.clipId,
+                videoId: ids.videoId,
+                title: "链接直达视频",
+                subtitle: trimmed,
+                coverURL: "",
+                badgeText: "直达",
+                score: "",
+                updateInfo: "",
+                channelId: "1000"
+            )
+            playbackSession.openShow(direct)
             return
         }
 
         isSearching = true
+        hasSearched = true
         Task {
             results = await dataService.search(keyword: trimmed)
             isSearching = false
         }
-    }
-
-    private func parseDirectMangoURL(_ text: String) -> MGTVShow? {
-        guard let regex = try? NSRegularExpression(pattern: #"mgtv\.com/(?:b|h)/(\d+)(?:/(\d+))?\.html"#),
-              let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) else {
-            return nil
-        }
-        let clipRange = Range(match.range(at: 1), in: text)
-        let vidRange = match.range(at: 2).location != NSNotFound ? Range(match.range(at: 2), in: text) : nil
-        let clipId = clipRange.map { String(text[$0]) } ?? ""
-        let videoId = vidRange.map { String(text[$0]) } ?? ""
-        guard !clipId.isEmpty else { return nil }
-        return MGTVShow(
-            clipId: clipId,
-            videoId: videoId,
-            title: "链接直达视频",
-            subtitle: text,
-            coverURL: "",
-            badgeText: "直达",
-            score: "",
-            updateInfo: "",
-            channelId: "1000"
-        )
     }
 }
 

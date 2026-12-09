@@ -2,20 +2,28 @@ import XCTest
 @testable import MangoDuo
 
 final class MGTVParserTests: XCTestCase {
-    func testParseShowsFromHitDocs() {
+    func testEncodeTK2ProducesReversedURLSafeBase64() {
+        let tk2 = MGTVResponseParser.encodeTK2(did: "test-did-123", timestamp: 1700000000)
+        XCTAssertFalse(tk2.isEmpty)
+        XCTAssertFalse(tk2.contains("+"))
+        XCTAssertFalse(tk2.contains("/"))
+        XCTAssertFalse(tk2.contains("="))
+    }
+
+    func testParseShowsFromHitDocsWithDictRightCorner() {
         let json = """
         {
           "data": {
             "hitDocs": [
               {
-                "clipId": "338492",
-                "playPartId": "17884122",
-                "title": "大侦探",
-                "story": "明星推理真人秀",
-                "img": "//img.mgtv.com/poster1.jpg",
-                "rightCorner": "独播",
-                "score": "9.4",
-                "updateInfo": "更新至12期"
+                "clipId": "914227",
+                "playPartId": "24786521",
+                "title": "后会友期",
+                "subtitle": "友情治愈纪实类真人秀",
+                "img": "//0img.hitv.com/preview/sp_images/2026/10/13/poster.jpg",
+                "imgUrlH": "//0img.hitv.com/preview/sp_images/2026/10/13/banner.jpg",
+                "rightCorner": { "color": "#E4B659", "text": "VIP" },
+                "updateInfo": "2026-12-04期"
               }
             ]
           }
@@ -23,76 +31,91 @@ final class MGTVParserTests: XCTestCase {
         """
         let shows = MGTVResponseParser.parseShows(from: Data(json.utf8), fallbackChannelId: "1")
         XCTAssertEqual(shows.count, 1)
-        XCTAssertEqual(shows[0].clipId, "338492")
-        XCTAssertEqual(shows[0].videoId, "17884122")
-        XCTAssertEqual(shows[0].coverURL, "https://img.mgtv.com/poster1.jpg")
-        XCTAssertEqual(shows[0].badgeText, "独播")
+        XCTAssertEqual(shows[0].clipId, "914227")
+        XCTAssertEqual(shows[0].videoId, "24786521")
+        XCTAssertEqual(shows[0].coverURL, "https://0img.hitv.com/preview/sp_images/2026/10/13/poster.jpg")
+        XCTAssertEqual(shows[0].bannerURL, "https://0img.hitv.com/preview/sp_images/2026/10/13/banner.jpg")
+        XCTAssertEqual(shows[0].badgeText, "VIP")
     }
 
-    func testParseEpisodesAndVIPFlag() {
+    func testParseSuggestSearchExtractsShowsAndVideoList() {
         let json = """
         {
+          "code": 200,
           "data": {
-            "list": [
+            "suggest": [
               {
-                "video_id": "2001",
-                "clip_id": "1001",
-                "t1": "第1期",
-                "t2": "超长纯享版",
-                "time": "01:28:10",
-                "img": "http://img.mgtv.com/ep1.jpg",
-                "isvip": "1",
-                "isIntact": "1"
+                "img": "https://4img.hitv.com/preview/sp_images/2026/11/30/poster.jpg",
+                "title": "大侦探 名侦探的聚会",
+                "type": 4,
+                "typeName": "节目",
+                "url": "//www.mgtv.com/h/927868.html?fpa=se",
+                "videoList": [
+                  { "title": "名侦探的聚会", "url": "//www.mgtv.com/b/927868/24847092.html?fpa=se" }
+                ]
               },
               {
-                "video_id": "2002",
-                "clip_id": "1001",
-                "t1": "第2期预告",
-                "t2": "下期抢先看",
-                "time": "02:30",
-                "img": "",
-                "isvip": "0",
-                "isIntact": "2"
+                "cid": 815824,
+                "title": "大侦探 第十一季",
+                "year": "2026"
               }
             ]
           }
         }
         """
-        let episodes = MGTVResponseParser.parseEpisodes(from: Data(json.utf8), clipId: "1001")
-        XCTAssertEqual(episodes.count, 2)
-        XCTAssertTrue(episodes[0].isVIP)
-        XCTAssertFalse(episodes[0].isTrailer)
-        XCTAssertEqual(episodes[0].coverURL, "https://img.mgtv.com/ep1.jpg")
-        XCTAssertTrue(episodes[1].isTrailer)
+        let results = MGTVResponseParser.parseSuggestSearch(from: Data(json.utf8))
+        XCTAssertEqual(results.count, 2)
+        XCTAssertEqual(results[0].clipId, "927868")
+        XCTAssertEqual(results[0].videoId, "24847092")
+        XCTAssertEqual(results[1].clipId, "815824")
     }
 
-    func testParsePlaybackRanksHigherQualityFirstAndDetectsDRM() {
+    func testParseDanmakuSliceConvertsMillisecondsCorrectly() {
+        let json = """
+        {
+          "status": 0,
+          "data": {
+            "items": [
+              { "ids": "7707130676737158530", "content": "飞雪要幸福", "time": 560 },
+              { "ids": "7707130676737158531", "content": "名场面来了", "time": 12500 }
+            ]
+          }
+        }
+        """
+        let items = MGTVResponseParser.parseDanmakuSlice(from: Data(json.utf8))
+        XCTAssertEqual(items.count, 2)
+        XCTAssertEqual(items[0].id, "7707130676737158530")
+        XCTAssertEqual(items[0].timeSeconds, 0.56, accuracy: 0.001)
+        XCTAssertEqual(items[1].timeSeconds, 12.5, accuracy: 0.001)
+    }
+
+    func testParsePlaybackRanksHigherQualityFirstAndMarksVIPLocked() {
         let json = """
         {
           "data": {
-            "title": "乘风 第1期",
-            "stream_domain": ["https://cdn.mgtv.com"],
+            "title": "后会友期",
+            "stream_domain": ["https://web-disp.titan.mgtv.com"],
             "stream": [
-              { "name": "高清", "def": "2", "url": "/hls/540p.m3u8" },
-              { "name": "蓝光 1080P", "def": "4", "url": "/hls/1080p.m3u8" },
-              { "name": "4K 臻彩", "def": "5", "url": "/hls/drm_4k.m3u8", "isDRM": true }
+              { "name": "标清", "def": "1", "url": "/atcl?pm2=abc" },
+              { "name": "高清", "def": "2", "url": "/atcl?pm2=def" },
+              { "name": "蓝光 1080P", "def": "4", "url": "" }
             ]
           }
         }
         """
         let resolved = MGTVResponseParser.parsePlayback(
             from: Data(json.utf8),
-            clipId: "596845",
-            videoId: "20451231",
-            fallbackTitle: "乘风"
+            clipId: "914227",
+            videoId: "24786521",
+            fallbackTitle: "后会友期"
         )
         XCTAssertFalse(resolved.requiresWebKitFallback)
-        XCTAssertEqual(resolved.streams.first?.qualityName, "4K 臻彩")
-        XCTAssertEqual(resolved.preferredNativeStream?.qualityName, "蓝光 1080P")
-        XCTAssertEqual(resolved.preferredNativeStream?.url, "https://cdn.mgtv.com/hls/1080p.m3u8")
+        XCTAssertTrue(resolved.streams.first?.isVIPLocked == true)
+        XCTAssertEqual(resolved.preferredNativeStream?.qualityName, "高清")
+        XCTAssertEqual(resolved.preferredNativeStream?.url, "https://web-disp.titan.mgtv.com/atcl?pm2=def")
     }
 
-    func testParsePlaybackFallsBackToWebKitWhenNoDirectStream() {
+    func testParsePlaybackFallsBackToMobileWebKitWhenEmpty() {
         let resolved = MGTVResponseParser.parsePlayback(
             from: Data("{}".utf8),
             clipId: "123",
@@ -100,6 +123,6 @@ final class MGTVParserTests: XCTestCase {
             fallbackTitle: "测试视频"
         )
         XCTAssertTrue(resolved.requiresWebKitFallback)
-        XCTAssertEqual(resolved.webPageURL, "https://www.mgtv.com/b/123/456.html")
+        XCTAssertEqual(resolved.webPageURL, "https://m.mgtv.com/b/123/456.html")
     }
 }

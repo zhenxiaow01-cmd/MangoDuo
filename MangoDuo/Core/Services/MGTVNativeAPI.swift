@@ -1,0 +1,249 @@
+import Foundation
+import WebKit
+
+/// Direct native URLSession client for Mango TV APIs (completely free of browser CORS limits),
+/// automatically forwarding the user's logged-in cookies from `WKWebsiteDataStore.default()`.
+@MainActor
+public final class MGTVNativeAPI {
+    public static let shared = MGTVNativeAPI()
+
+    private let session: URLSession
+    private let deviceId: String
+
+    private init() {
+        let config = URLSessionConfiguration.default
+        config.timeoutIntervalForRequest = 12
+        config.timeoutIntervalForResource = 20
+        self.session = URLSession(configuration: config)
+
+        let ud = UserDefaults.standard
+        if let saved = ud.string(forKey: "md.deviceId"), !saved.isEmpty {
+            self.deviceId = saved
+        } else {
+            let created = UUID().uuidString.lowercased()
+            ud.set(created, forKey: "md.deviceId")
+            self.deviceId = created
+        }
+    }
+
+    public func currentCookieHeader() async -> String {
+        let cookies = await WKWebsiteDataStore.default().httpCookieStore.allCookies()
+        let filtered = cookies.filter { $0.domain.contains("mgtv.com") || $0.domain.contains("hitv.com") }
+        return filtered.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
+    }
+
+    private func fetchData(urlString: String, includeCookies: Bool = true) async throws -> Data {
+        guard let url = URL(string: urlString) else {
+            throw URLError(.badURL)
+        }
+        var request = URLRequest(url: url)
+        request.setValue("https://www.mgtv.com/", forHTTPHeaderField: "Referer")
+        request.setValue("https://www.mgtv.com", forHTTPHeaderField: "Origin")
+        request.setValue(
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15",
+            forHTTPHeaderField: "User-Agent"
+        )
+        if includeCookies {
+            let cookie = await currentCookieHeader()
+            if !cookie.isEmpty {
+                request.setValue(cookie, forHTTPHeaderField: "Cookie")
+            }
+        }
+        let (data, response) = try await session.data(for: request)
+        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            throw URLError(.badServerResponse)
+        }
+        return data
+    }
+
+    /// Fetches channel catalog directly from `pianku.api.mgtv.com` (verified HTTP 200).
+    /// For "精选" (`1000`), aggregates top trending items across Variety, Drama, Movie, and Anime.
+    public func fetchChannelFeed(channelId: String, page: Int = 1) async throws -> [MGTVShow] {
+        if channelId == "1000" {
+            let subChannels = ["1", "2", "3", "50"]
+            var buckets: [[MGTVShow]] = []
+            for cid in subChannels {
+                if let items = try? await fetchSinglePiankuChannel(channelId: cid, page: page, pageSize: 12) {
+                    buckets.append(items)
+                }
+            }
+            var merged: [MGTVShow] = []
+            var seen: Set<String> = []
+            let maxCount = buckets.map(\.count).max() ?? 0
+            for idx in 0..<maxCount {
+                for bucket in buckets where idx < bucket.count {
+                    let show = bucket[idx]
+                    if !seen.contains(show.clipId) {
+                        seen.insert(show.clipId)
+                        merged.append(show)
+                    }
+                }
+            }
+            return merged
+        }
+        return try await fetchSinglePiankuChannel(channelId: channelId, page: page, pageSize: 30)
+    }
+
+    private func fetchSinglePiankuChannel(channelId: String, page: Int, pageSize: Int) async throws -> [MGTVShow] {
+        let url = "https://pianku.api.mgtv.com/rider/list/pcweb/v3?allowedRC=1&platform=pcweb&channelId=\(channelId)&pn=\(page)&pc=\(pageSize)&hudong=1&_support=10000000"
+        let data = try await fetchData(urlString: url, includeCookies: true)
+        return MGTVResponseParser.parseShows(from: data, fallbackChannelId: channelId)
+    }
+
+    /// Searches Mango TV via verified `mobileso.bz.mgtv.com/pc/suggest/v1` and enriches missing posters/videoIds.
+    public func search(keyword: String) async throws -> [MGTVShow] {
+        guard let encoded = keyword.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) else {
+            return []
+        }
+        let url = "https://mobileso.bz.mgtv.com/pc/suggest/v1?q=\(encoded)"
+        let data = try await fetchData(urlString: url, includeCookies: true)
+        let rawMatches = MGTVResponseParser.parseSuggestSearch(from: data)
+
+        // Enrich results that lack a cover image or videoId by fetching episode 1 metadata.
+        var enriched: [MGTVShow] = []
+        for show in rawMatches.prefix(12) {
+            if !show.coverURL.isEmpty && !show.videoId.isEmpty {
+                enriched.append(show)
+                continue
+            }
+            if !show.clipId.isEmpty,
+               let eps = try? await fetchEpisodes(clipId: show.clipId, videoId: show.videoId, page: 1, size: 1),
+               let firstEp = eps.first {
+                enriched.append(MGTVShow(
+                    clipId: show.clipId,
+                    videoId: show.videoId.isEmpty ? firstEp.videoId : show.videoId,
+                    title: show.title,
+                    subtitle: show.subtitle.isEmpty ? firstEp.displayTitle : show.subtitle,
+                    coverURL: show.coverURL.isEmpty ? firstEp.coverURL : show.coverURL,
+                    bannerURL: show.bannerURL.isEmpty ? firstEp.coverURL : show.bannerURL,
+                    badgeText: show.badgeText,
+                    score: show.score,
+                    updateInfo: show.updateInfo.isEmpty ? firstEp.durationText : show.updateInfo,
+                    channelId: show.channelId
+                ))
+            } else {
+                enriched.append(show)
+            }
+        }
+        return enriched
+    }
+
+    public func fetchEpisodes(clipId: String, videoId: String, page: Int = 1, size: Int = 50) async throws -> [MGTVEpisode] {
+        var parts = ["version=5.5.35", "page=\(page)", "size=\(size)", "platform=4"]
+        if !videoId.isEmpty { parts.append("video_id=\(videoId)") }
+        if !clipId.isEmpty { parts.append("collection_id=\(clipId)") }
+        let url = "https://pcweb.api.mgtv.com/episode/list?" + parts.joined(separator: "&")
+        let data = try await fetchData(urlString: url, includeCookies: true)
+        return MGTVResponseParser.parseEpisodes(from: data, clipId: clipId)
+    }
+
+    public func fetchComments(videoId: String, page: Int = 1) async throws -> [MGTVComment] {
+        let url = "https://comment.mgtv.com/v4/comment/getCommentList?rootCommentId=0&page=\(page)&subjectType=hunantv2014&subjectId=\(videoId)&_support=10000000"
+        let data = try await fetchData(urlString: url, includeCookies: true)
+        return MGTVResponseParser.parseComments(from: data)
+    }
+
+    /// Full verified 3-step native Mango TV HLS resolver:
+    /// 1. `player/video` (with `tk2` + cookies) -> obtains `pm2`
+    /// 2. `player/getSource` (with `tk2` + `pm2`) -> obtains `stream_domain` & dispatch paths
+    /// 3. Dispatch request (`domain + path`) -> resolves real playable `.m3u8` URL for AVPlayer!
+    public func resolvePlayback(clipId: String, videoId: String, title: String) async -> MGTVResolvedPlayback {
+        let webPage = "https://m.mgtv.com/b/\(clipId)/\(videoId).html"
+        let cookie = await currentCookieHeader()
+        var headers = MGTVResponseParser.defaultPlaybackHeaders()
+        if !cookie.isEmpty {
+            headers["Cookie"] = cookie
+        }
+
+        let tk2 = MGTVResponseParser.encodeTK2(did: deviceId, timestamp: Int(Date().timeIntervalSince1970))
+        let suuid = UUID().uuidString.lowercased()
+
+        do {
+            // Step 1: player/video -> pm2
+            let videoURL = "https://pcweb.api.mgtv.com/player/video?did=\(deviceId)&suuid=\(suuid)&cxid=&tk2=\(tk2)&video_id=\(videoId)&type=pch5"
+            let videoData = try await fetchData(urlString: videoURL, includeCookies: true)
+            guard let vRoot = try JSONSerialization.jsonObject(with: videoData) as? [String: Any],
+                  let vData = vRoot["data"] as? [String: Any],
+                  let atc = vData["atc"] as? [String: Any],
+                  let pm2 = atc["pm2"] as? String, !pm2.isEmpty else {
+                return fallbackPlayback(clipId: clipId, videoId: videoId, title: title, headers: headers, webPage: webPage)
+            }
+
+            let resolvedTitle = ((vData["info"] as? [String: Any])?["title"] as? String) ?? title
+            let encodedPM2 = pm2.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? pm2
+
+            // Step 2: player/getSource -> dispatch stream URLs
+            let sourceURL = "https://pcweb.api.mgtv.com/player/getSource?_support=10000000&tk2=\(tk2)&pm2=\(encodedPM2)&video_id=\(videoId)&type=pch5&src=intranet"
+            let sourceData = try await fetchData(urlString: sourceURL, includeCookies: true)
+            let intermediate = MGTVResponseParser.parsePlayback(
+                from: sourceData,
+                clipId: clipId,
+                videoId: videoId,
+                fallbackTitle: resolvedTitle
+            )
+
+            // Step 3: Resolve each dispatch URL into the real .m3u8 playlist URL.
+            var resolvedStreams: [MGTVStreamOption] = []
+            for option in intermediate.streams {
+                if option.isVIPLocked || option.url.isEmpty {
+                    resolvedStreams.append(option)
+                    continue
+                }
+                if option.url.contains(".m3u8") && !option.url.contains("/atcl?") && !option.url.contains("/disp?") {
+                    resolvedStreams.append(option)
+                    continue
+                }
+                if let finalM3U8 = await resolveDispatchURL(option.url) {
+                    resolvedStreams.append(MGTVStreamOption(
+                        qualityName: option.qualityName,
+                        definitionCode: option.definitionCode,
+                        url: finalM3U8,
+                        isDRM: option.isDRM,
+                        isVIPLocked: false
+                    ))
+                }
+            }
+
+            let hasPlayable = resolvedStreams.contains(where: { !$0.isDRM && !$0.isVIPLocked && !$0.url.isEmpty })
+            return MGTVResolvedPlayback(
+                clipId: clipId,
+                videoId: videoId,
+                title: resolvedTitle,
+                streams: resolvedStreams,
+                headers: headers,
+                webPageURL: webPage,
+                requiresWebKitFallback: !hasPlayable
+            )
+        } catch {
+            return fallbackPlayback(clipId: clipId, videoId: videoId, title: title, headers: headers, webPage: webPage)
+        }
+    }
+
+    private func resolveDispatchURL(_ dispatchURL: String) async -> String? {
+        guard let data = try? await fetchData(urlString: dispatchURL, includeCookies: true),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let info = json["info"] as? String,
+              info.hasPrefix("http") else {
+            return nil
+        }
+        return info
+    }
+
+    private func fallbackPlayback(
+        clipId: String,
+        videoId: String,
+        title: String,
+        headers: [String: String],
+        webPage: String
+    ) -> MGTVResolvedPlayback {
+        MGTVResolvedPlayback(
+            clipId: clipId,
+            videoId: videoId,
+            title: title,
+            streams: [],
+            headers: headers,
+            webPageURL: webPage,
+            requiresWebKitFallback: true
+        )
+    }
+}

@@ -172,9 +172,9 @@ public enum DuoLayoutMetrics {
         // 3. Unfolded inner display or iPad (fully flat).
         let isLargeCanvas = !isCompactWidth || width >= unfoldedWidthThreshold
         if isLargeCanvas && width > height {
-            // Inner landscape (e.g. iPhone Duo 890x626 pt): 66% cinema player on left, 34% panel on right.
-            let primaryW = floor(width * 0.66)
-            let secondaryW = max(width - primaryW, 240)
+            // Inner landscape (e.g. iPhone Duo 890x626 pt): 62% cinema player on left, 38% panel on right (with room for trailing Duo gutter).
+            let primaryW = floor(width * 0.62)
+            let secondaryW = max(width - primaryW, 280)
             let adjustedPrimaryW = max(width - secondaryW, 320)
             let cols = width >= 820 ? 5 : 4
             return DuoResolvedLayout(

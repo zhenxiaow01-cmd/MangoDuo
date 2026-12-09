@@ -1,7 +1,8 @@
 import Combine
 import Foundation
 
-/// Aggregates Mango TV channel feeds, search, episodes, comments, watch history, and favorites.
+/// Aggregates Mango TV channel feeds, search, episodes, comments, watch history, and favorites
+/// using direct native `URLSession` requests (zero CORS failures) + shared login cookies.
 @MainActor
 public final class MGTVDataService: ObservableObject {
     public static let shared = MGTVDataService()
@@ -13,13 +14,13 @@ public final class MGTVDataService: ObservableObject {
     @Published public var isLoadingChannel: Bool = false
     @Published public var lastErrorMessage: String? = nil
 
-    private let bridge: MGTVWebBridge
+    private let api: MGTVNativeAPI
     private let historyKey = "md.watchHistory.v1"
     private let favoritesKey = "md.favorites.v1"
     private let searchKey = "md.searchHistory.v1"
 
-    public init(bridge: MGTVWebBridge = .shared) {
-        self.bridge = bridge
+    public init(api: MGTVNativeAPI = .shared) {
+        self.api = api
         loadLocalState()
     }
 
@@ -32,15 +33,13 @@ public final class MGTVDataService: ObservableObject {
         defer { isLoadingChannel = false }
 
         do {
-            let escapedId = Self.jsEscape(channelId)
-            let data = try await bridge.callBridgeJSON("window.__MGTVBridge.fetchChannelFeed(\(escapedId), \(page))")
-            let parsed = MGTVResponseParser.parseShows(from: data, fallbackChannelId: channelId)
+            let parsed = try await api.fetchChannelFeed(channelId: channelId, page: page)
             if page == 1 {
                 channelFeeds[channelId] = parsed.isEmpty ? Self.fallbackFeaturedShows(channelId: channelId) : parsed
             } else {
                 var current = channelFeeds[channelId] ?? []
-                let existingIds = Set(current.map(\.id))
-                current.append(contentsOf: parsed.filter { !existingIds.contains($0.id) })
+                let existingIds = Set(current.map(\.clipId))
+                current.append(contentsOf: parsed.filter { !existingIds.contains($0.clipId) })
                 channelFeeds[channelId] = current
             }
         } catch {
@@ -57,21 +56,27 @@ public final class MGTVDataService: ObservableObject {
         recordSearchKeyword(trimmed)
 
         do {
-            let escaped = Self.jsEscape(trimmed)
-            let data = try await bridge.callBridgeJSON("window.__MGTVBridge.search(\(escaped), \(page))")
-            return MGTVResponseParser.parseShows(from: data)
+            let onlineResults = try await api.search(keyword: trimmed)
+            if !onlineResults.isEmpty {
+                return onlineResults
+            }
         } catch {
             lastErrorMessage = "搜索失败：\(error.localizedDescription)"
-            return []
+        }
+
+        // Local fuzzy fallback across already-loaded channel feeds so users never hit an empty page.
+        let allLoaded = channelFeeds.values.flatMap { $0 }
+        var seen: Set<String> = []
+        return allLoaded.filter { show in
+            guard show.title.localizedCaseInsensitiveContains(trimmed) ||
+                  show.subtitle.localizedCaseInsensitiveContains(trimmed) else { return false }
+            return seen.insert(show.clipId).inserted
         }
     }
 
     public func fetchEpisodes(clipId: String, videoId: String, page: Int = 1, size: Int = 50) async -> [MGTVEpisode] {
         do {
-            let c = Self.jsEscape(clipId)
-            let v = Self.jsEscape(videoId)
-            let data = try await bridge.callBridgeJSON("window.__MGTVBridge.fetchEpisodes(\(c), \(v), \(page), \(size))")
-            return MGTVResponseParser.parseEpisodes(from: data, clipId: clipId)
+            return try await api.fetchEpisodes(clipId: clipId, videoId: videoId, page: page, size: size)
         } catch {
             return []
         }
@@ -79,60 +84,14 @@ public final class MGTVDataService: ObservableObject {
 
     public func fetchComments(videoId: String, page: Int = 1) async -> [MGTVComment] {
         do {
-            let v = Self.jsEscape(videoId)
-            let data = try await bridge.callBridgeJSON("window.__MGTVBridge.fetchComments(\(v), \(page))")
-            struct Wrapper: Decodable { let items: [MGTVComment] }
-            return (try? JSONDecoder().decode(Wrapper.self, from: data).items) ?? []
+            return try await api.fetchComments(videoId: videoId, page: page)
         } catch {
             return []
         }
     }
 
     public func resolvePlayback(clipId: String, videoId: String, title: String) async -> MGTVResolvedPlayback {
-        let cookieHeader = await bridge.exportCookieHeader()
-        var headers = MGTVResponseParser.defaultPlaybackHeaders()
-        if !cookieHeader.isEmpty {
-            headers["Cookie"] = cookieHeader
-        }
-
-        if let observed = bridge.lastObservedStreamPayloads[videoId] {
-            let parsed = MGTVResponseParser.parsePlayback(from: observed, clipId: clipId, videoId: videoId, fallbackTitle: title)
-            return MGTVResolvedPlayback(
-                clipId: parsed.clipId,
-                videoId: parsed.videoId,
-                title: parsed.title,
-                streams: parsed.streams,
-                headers: headers,
-                webPageURL: parsed.webPageURL,
-                requiresWebKitFallback: parsed.requiresWebKitFallback
-            )
-        }
-
-        do {
-            let c = Self.jsEscape(clipId)
-            let v = Self.jsEscape(videoId)
-            let data = try await bridge.callBridgeJSON("window.__MGTVBridge.resolvePlayback(\(c), \(v))")
-            let parsed = MGTVResponseParser.parsePlayback(from: data, clipId: clipId, videoId: videoId, fallbackTitle: title)
-            return MGTVResolvedPlayback(
-                clipId: parsed.clipId,
-                videoId: parsed.videoId,
-                title: parsed.title,
-                streams: parsed.streams,
-                headers: headers,
-                webPageURL: parsed.webPageURL,
-                requiresWebKitFallback: parsed.requiresWebKitFallback
-            )
-        } catch {
-            return MGTVResolvedPlayback(
-                clipId: clipId,
-                videoId: videoId,
-                title: title,
-                streams: [],
-                headers: headers,
-                webPageURL: "https://www.mgtv.com/b/\(clipId)/\(videoId).html",
-                requiresWebKitFallback: true
-            )
-        }
+        await api.resolvePlayback(clipId: clipId, videoId: videoId, title: title)
     }
 
     public func saveWatchProgress(_ record: MGTVWatchRecord) {
@@ -189,57 +148,27 @@ public final class MGTVDataService: ObservableObject {
         ud.set(searchHistory, forKey: searchKey)
     }
 
-    private static func jsEscape(_ raw: String) -> String {
-        if let data = try? JSONEncoder().encode(raw), let str = String(data: data, encoding: .utf8) {
-            return str
-        }
-        return "\"\""
-    }
-
-    /// Graceful starter entries shown only while offline / before the web bridge completes first sync.
     public static func fallbackFeaturedShows(channelId: String) -> [MGTVShow] {
         [
             MGTVShow(
-                clipId: "338492",
-                videoId: "17884122",
-                title: "大侦探",
-                subtitle: "高能推理真人秀 · 展开 iPhone Duo 沉浸追综",
-                coverURL: "",
-                badgeText: "独播",
-                score: "9.4",
+                clipId: "914227",
+                videoId: "24786521",
+                title: "后会友期",
+                subtitle: "友情治愈纪实类真人秀",
+                coverURL: "https://0img.hitv.com/preview/sp_images/2026/10/13/202610131702582487271.jpg",
+                badgeText: "热播",
+                score: "",
                 updateInfo: "每周更新",
                 channelId: channelId
             ),
             MGTVShow(
-                clipId: "596845",
-                videoId: "20451231",
-                title: "乘风",
-                subtitle: "全开麦舞台竞演 · 半折悬停看舞台发弹幕",
-                coverURL: "",
-                badgeText: "热播",
-                score: "9.1",
-                updateInfo: "更新至最新期",
-                channelId: channelId
-            ),
-            MGTVShow(
-                clipId: "612311",
-                videoId: "21004511",
-                title: "歌手",
-                subtitle: "直播级音乐现场 · 支持后台音频与画中画",
-                coverURL: "",
-                badgeText: "臻彩",
-                score: "9.3",
-                updateInfo: "全集",
-                channelId: channelId
-            ),
-            MGTVShow(
-                clipId: "588120",
-                videoId: "19822310",
-                title: "你好，星期六",
+                clipId: "822501",
+                videoId: "24677145",
+                title: "你好，星期六 2026",
                 subtitle: "周末解压必备 · 展开横屏边看边刷评论",
-                coverURL: "",
+                coverURL: "https://1img.hitv.com/preview/sp_images/2026/07/11/202607112130119688111.jpg",
                 badgeText: "综艺",
-                score: "8.9",
+                score: "",
                 updateInfo: "每周六更新",
                 channelId: channelId
             )

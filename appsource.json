@@ -8,14 +8,14 @@
       "name": "芒多",
       "bundleIdentifier": "com.mangoduo.app",
       "developerName": "MangoDuo",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "versionDate": "2026-12-09",
-      "versionDescription": "首个 iPhone Duo 深度适配版本：支持展开内屏全屏无黑边、半折叠悬停折痕分屏操控台、AVPlayer/WebKit 双引擎播放、实时黑边环境光、120Hz 弹幕与画中画。",
-      "downloadURL": "https://github.com/zhenxiaow01-cmd/MangoDuo/releases/download/v0.1.0/MangoDuo-unsigned.ipa",
+      "versionDescription": "重大修复版：原生 3 步 tk2/getSource/dispatch 直出 m3u8 供 AVPlayer 播放（修复系统版本过低报错）、彻底修复封面跨列溢出与缺图、修复搜索与热评直连、修复弹幕毫秒时间戳及 iPhone Duo 右侧状态圆环避让。",
+      "downloadURL": "https://github.com/zhenxiaow01-cmd/MangoDuo/releases/download/v0.1.1/MangoDuo-unsigned.ipa",
       "localizedDescription": "专为 iPhone Duo 折叠屏打造的原生 SwiftUI 第三方芒果TV客户端（开源、非官方，参考 DouDuo / GuoDuo 适配理念）。",
       "iconURL": "https://raw.githubusercontent.com/zhenxiaow01-cmd/MangoDuo/main/MangoDuo/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png",
       "tintColor": "FF7318",
-      "size": 5242880
+      "size": 3000000
     }
   ]
 }

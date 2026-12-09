@@ -24,19 +24,44 @@ public struct MGTVShow: Identifiable, Hashable, Codable, Sendable {
     public let title: String
     public let subtitle: String
     public let coverURL: String
+    public let bannerURL: String
     public let badgeText: String
     public let score: String
     public let updateInfo: String
     public let channelId: String
 
+    public init(
+        clipId: String,
+        videoId: String,
+        title: String,
+        subtitle: String,
+        coverURL: String,
+        bannerURL: String = "",
+        badgeText: String,
+        score: String,
+        updateInfo: String,
+        channelId: String
+    ) {
+        self.clipId = clipId
+        self.videoId = videoId
+        self.title = title
+        self.subtitle = subtitle
+        self.coverURL = coverURL
+        self.bannerURL = bannerURL.isEmpty ? coverURL : bannerURL
+        self.badgeText = badgeText
+        self.score = score
+        self.updateInfo = updateInfo
+        self.channelId = channelId
+    }
+
     public var webURL: URL? {
         if !clipId.isEmpty && !videoId.isEmpty {
-            return URL(string: "https://www.mgtv.com/b/\(clipId)/\(videoId).html")
+            return URL(string: "https://m.mgtv.com/b/\(clipId)/\(videoId).html")
         }
         if !clipId.isEmpty {
-            return URL(string: "https://www.mgtv.com/h/\(clipId).html")
+            return URL(string: "https://m.mgtv.com/h/\(clipId).html")
         }
-        return URL(string: "https://www.mgtv.com/")
+        return URL(string: "https://m.mgtv.com/")
     }
 }
 
@@ -52,17 +77,38 @@ public struct MGTVEpisode: Identifiable, Hashable, Codable, Sendable {
     public let isVIP: Bool
     public let isTrailer: Bool
 
+    public var displayTitle: String {
+        if !subTitle.isEmpty { return subTitle }
+        if !title.isEmpty { return title }
+        return "第\(indexLabel)集"
+    }
+
     public var webURL: URL? {
-        URL(string: "https://www.mgtv.com/b/\(clipId)/\(videoId).html")
+        URL(string: "https://m.mgtv.com/b/\(clipId)/\(videoId).html")
     }
 }
 
 public struct MGTVStreamOption: Identifiable, Hashable, Codable, Sendable {
-    public var id: String { "\(definitionCode)-\(url)" }
+    public var id: String { "\(definitionCode)-\(qualityName)-\(url)" }
     public let qualityName: String
     public let definitionCode: String
     public let url: String
     public let isDRM: Bool
+    public let isVIPLocked: Bool
+
+    public init(
+        qualityName: String,
+        definitionCode: String,
+        url: String,
+        isDRM: Bool,
+        isVIPLocked: Bool = false
+    ) {
+        self.qualityName = qualityName
+        self.definitionCode = definitionCode
+        self.url = url
+        self.isDRM = isDRM
+        self.isVIPLocked = isVIPLocked
+    }
 }
 
 public struct MGTVResolvedPlayback: Equatable, Codable, Sendable {
@@ -75,7 +121,7 @@ public struct MGTVResolvedPlayback: Equatable, Codable, Sendable {
     public let requiresWebKitFallback: Bool
 
     public var preferredNativeStream: MGTVStreamOption? {
-        streams.first(where: { !$0.isDRM && !$0.url.isEmpty })
+        streams.first(where: { !$0.isDRM && !$0.isVIPLocked && !$0.url.isEmpty })
     }
 }
 
@@ -135,6 +181,7 @@ public struct MGTVWatchRecord: Identifiable, Hashable, Codable, Sendable {
             title: title,
             subtitle: episodeTitle,
             coverURL: coverURL,
+            bannerURL: coverURL,
             badgeText: "续播",
             score: "",
             updateInfo: episodeTitle,
@@ -143,8 +190,19 @@ public struct MGTVWatchRecord: Identifiable, Hashable, Codable, Sendable {
     }
 }
 
-/// Pure JSON decoders/normalizers for Mango TV API & bridge payloads (unit-tested in MangoDuoTests).
+/// Pure JSON decoders/normalizers & Mango TV token generator (unit-tested in MangoDuoTests).
 public enum MGTVResponseParser {
+    /// Generates Mango TV's `tk2` request token matching `pcweb.api.mgtv.com/player/video`.
+    public static func encodeTK2(did: String, timestamp: Int) -> String {
+        let raw = "did=\(did)|pno=1030|ver=0.3.0301|clit=\(timestamp)"
+        let b64 = Data(raw.utf8).base64EncodedString()
+        let urlSafe = b64
+            .replacingOccurrences(of: "+", with: "_")
+            .replacingOccurrences(of: "/", with: "~")
+            .replacingOccurrences(of: "=", with: "-")
+        return String(urlSafe.reversed())
+    }
+
     public static func parseShows(from jsonData: Data, fallbackChannelId: String = "1000") -> [MGTVShow] {
         guard let root = try? JSONSerialization.jsonObject(with: jsonData) as? [String: Any] else {
             return []
@@ -153,11 +211,11 @@ public enum MGTVResponseParser {
         if let items = root["items"] as? [[String: Any]] {
             rawList = items
         } else if let data = root["data"] as? [String: Any],
-                  let list = data["list"] as? [[String: Any]] {
-            rawList = list
-        } else if let data = root["data"] as? [String: Any],
                   let hitDocs = data["hitDocs"] as? [[String: Any]] {
             rawList = hitDocs
+        } else if let data = root["data"] as? [String: Any],
+                  let list = data["list"] as? [[String: Any]] {
+            rawList = list
         } else {
             rawList = []
         }
@@ -166,22 +224,92 @@ public enum MGTVResponseParser {
             let title = stringValue(dict["title"] ?? dict["name"] ?? dict["clipName"]).trimmingCharacters(in: .whitespacesAndNewlines)
             guard !title.isEmpty else { return nil }
             let clipId = stringValue(dict["clipId"] ?? dict["clip_id"] ?? dict["cid"] ?? dict["id"])
-            let videoId = stringValue(dict["videoId"] ?? dict["video_id"] ?? dict["vid"] ?? dict["playPartId"])
+            let videoId = stringValue(dict["videoId"] ?? dict["video_id"] ?? dict["vid"] ?? dict["playPartId"] ?? dict["partId"])
             guard !clipId.isEmpty || !videoId.isEmpty else { return nil }
 
-            let cover = normalizeImageURL(stringValue(dict["coverURL"] ?? dict["img"] ?? dict["pic"] ?? dict["v_img"]))
+            let verticalImg = stringValue(dict["imgV"])
+            let defaultImg = stringValue(dict["img"] ?? dict["coverURL"] ?? dict["pic"])
+            let horizImg = stringValue(dict["imgUrlH"])
+            let cover = normalizeImageURL(verticalImg.isEmpty ? defaultImg : verticalImg)
+            let banner = normalizeImageURL(horizImg.isEmpty ? cover : horizImg)
+
+            let badge = extractCornerText(dict["rightCorner"] ?? dict["badgeText"] ?? dict["cornerTitle"])
+            let subtitle = stringValue(dict["subtitle"] ?? dict["subTitle"] ?? dict["story"] ?? dict["desc"])
+
             return MGTVShow(
                 clipId: clipId,
                 videoId: videoId,
                 title: title,
-                subtitle: stringValue(dict["subtitle"] ?? dict["subTitle"] ?? dict["story"] ?? dict["desc"]),
+                subtitle: subtitle,
                 coverURL: cover,
-                badgeText: stringValue(dict["badgeText"] ?? dict["cornerTitle"] ?? dict["rightCorner"]),
+                bannerURL: banner,
+                badgeText: badge,
                 score: stringValue(dict["score"]),
                 updateInfo: stringValue(dict["updateInfo"] ?? dict["update_info"] ?? dict["time"]),
                 channelId: stringValue(dict["channelId"]).isEmpty ? fallbackChannelId : stringValue(dict["channelId"])
             )
         }
+    }
+
+    /// Parses `https://mobileso.bz.mgtv.com/pc/suggest/v1?q=...` into playable MGTVShow items.
+    public static func parseSuggestSearch(from jsonData: Data) -> [MGTVShow] {
+        guard let root = try? JSONSerialization.jsonObject(with: jsonData) as? [String: Any],
+              let data = root["data"] as? [String: Any],
+              let suggest = data["suggest"] as? [[String: Any]] else {
+            return []
+        }
+
+        var results: [MGTVShow] = []
+        var seenIds: Set<String> = []
+
+        for item in suggest {
+            let rawTitle = stringValue(item["title"] ?? item["showTitle"])
+                .replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !rawTitle.isEmpty else { continue }
+
+            let urlStr = stringValue(item["url"])
+            var clipId = stringValue(item["cid"])
+            if clipId == "0" { clipId = "" }
+            var videoId = ""
+
+            if let match = extractMangoIDs(from: urlStr) {
+                if clipId.isEmpty { clipId = match.clipId }
+                if videoId.isEmpty { videoId = match.videoId }
+            }
+
+            if let videoList = item["videoList"] as? [[String: Any]],
+               let firstEp = videoList.first,
+               let epURL = firstEp["url"] as? String,
+               let epMatch = extractMangoIDs(from: epURL) {
+                if clipId.isEmpty { clipId = epMatch.clipId }
+                if videoId.isEmpty { videoId = epMatch.videoId }
+            }
+
+            guard !clipId.isEmpty || !videoId.isEmpty else { continue }
+            let dedupKey = clipId.isEmpty ? videoId : clipId
+            guard !seenIds.contains(dedupKey) else { continue }
+            seenIds.insert(dedupKey)
+
+            let cover = normalizeImageURL(stringValue(item["img"] ?? item["cover"]))
+            let subtitle = stringValue(item["subtitle"] ?? item["desc"] ?? item["typeName"])
+            let year = stringValue(item["year"])
+            let badge = stringValue(item["clipTag"]).isEmpty ? stringValue(item["typeName"]) : stringValue(item["clipTag"])
+
+            results.append(MGTVShow(
+                clipId: clipId,
+                videoId: videoId,
+                title: rawTitle,
+                subtitle: subtitle,
+                coverURL: cover,
+                bannerURL: cover,
+                badgeText: badge,
+                score: "",
+                updateInfo: year,
+                channelId: "1000"
+            ))
+        }
+        return results
     }
 
     public static func parseEpisodes(from jsonData: Data, clipId fallbackClipId: String) -> [MGTVEpisode] {
@@ -197,24 +325,55 @@ public enum MGTVResponseParser {
             let clipId = stringValue(dict["clip_id"] ?? dict["clipId"]).isEmpty
                 ? fallbackClipId
                 : stringValue(dict["clip_id"] ?? dict["clipId"])
-            let title = stringValue(dict["t1"] ?? dict["title"] ?? dict["t4"] ?? "第\(idx + 1)集")
-            let subTitle = stringValue(dict["t2"] ?? dict["t3"] ?? dict["subTitle"])
+            let t1 = stringValue(dict["t1"] ?? dict["title"])
+            let t2 = stringValue(dict["t2"] ?? dict["t3"] ?? dict["subTitle"])
             let duration = stringValue(dict["time"] ?? dict["durationText"])
             let cover = normalizeImageURL(stringValue(dict["img"] ?? dict["coverURL"]))
             let isVIP = boolValue(dict["isvip"] ?? dict["isVIP"])
-            let isTrailer = stringValue(dict["isIntact"]) == "2" || title.contains("预告") || title.contains("花絮")
-            let indexLabel = stringValue(dict["t1"]).isEmpty ? "\(idx + 1)" : stringValue(dict["t1"])
+            let isTrailer = stringValue(dict["isIntact"]) == "2" || t1.contains("预告") || t2.contains("预告") || t1.contains("花絮")
+            let indexLabel = t1.isEmpty ? "\(idx + 1)" : t1
+            let title = t2.isEmpty ? (t1.isEmpty ? "第\(idx + 1)集" : "第\(t1)集") : t2
 
             return MGTVEpisode(
                 videoId: videoId,
                 clipId: clipId,
                 indexLabel: indexLabel,
                 title: title,
-                subTitle: subTitle,
+                subTitle: t2,
                 durationText: duration,
                 coverURL: cover,
                 isVIP: isVIP,
                 isTrailer: isTrailer
+            )
+        }
+    }
+
+    public static func parseComments(from jsonData: Data) -> [MGTVComment] {
+        guard let root = try? JSONSerialization.jsonObject(with: jsonData) as? [String: Any] else {
+            return []
+        }
+        let data = (root["data"] as? [String: Any]) ?? root
+        let list = (data["list"] as? [[String: Any]]) ?? (data["items"] as? [[String: Any]]) ?? []
+
+        return list.compactMap { dict in
+            let content = stringValue(dict["content"]).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !content.isEmpty else { return nil }
+            let user = (dict["user"] as? [String: Any]) ?? [:]
+            let author = stringValue(user["nickName"] ?? dict["authorName"]).isEmpty
+                ? "芒果观众"
+                : stringValue(user["nickName"] ?? dict["authorName"])
+            let avatar = normalizeImageURL(stringValue(user["headImg"] ?? dict["avatarURL"]))
+            let id = stringValue(dict["commentId"] ?? dict["id"]).isEmpty ? UUID().uuidString : stringValue(dict["commentId"] ?? dict["id"])
+            let likes = Int(doubleValue(dict["upCount"] ?? dict["likeCount"]))
+            let dateText = stringValue(dict["date"] ?? dict["createTimeText"])
+
+            return MGTVComment(
+                id: id,
+                authorName: author,
+                avatarURL: avatar,
+                content: content,
+                likeCount: likes,
+                createTimeText: dateText
             )
         }
     }
@@ -225,7 +384,7 @@ public enum MGTVResponseParser {
         videoId: String,
         fallbackTitle: String
     ) -> MGTVResolvedPlayback {
-        let webPage = "https://www.mgtv.com/b/\(clipId)/\(videoId).html"
+        let webPage = "https://m.mgtv.com/b/\(clipId)/\(videoId).html"
         guard let root = try? JSONSerialization.jsonObject(with: jsonData) as? [String: Any] else {
             return MGTVResolvedPlayback(
                 clipId: clipId,
@@ -246,8 +405,24 @@ public enum MGTVResponseParser {
 
         var options: [MGTVStreamOption] = []
         for item in rawStreams {
+            let name = stringValue(item["name"] ?? item["qualityName"]).isEmpty
+                ? "自动"
+                : stringValue(item["name"] ?? item["qualityName"])
+            let defCode = stringValue(item["def"] ?? item["definitionCode"])
             let rawURL = stringValue(item["url"])
-            guard !rawURL.isEmpty else { continue }
+
+            if rawURL.isEmpty {
+                // Empty url indicates VIP-locked quality when user is not logged in as VIP.
+                options.append(MGTVStreamOption(
+                    qualityName: name,
+                    definitionCode: defCode,
+                    url: "",
+                    isDRM: false,
+                    isVIPLocked: true
+                ))
+                continue
+            }
+
             let fullURL: String
             if rawURL.hasPrefix("http://") || rawURL.hasPrefix("https://") {
                 fullURL = rawURL
@@ -257,22 +432,23 @@ public enum MGTVResponseParser {
                 continue
             }
 
-            let name = stringValue(item["name"] ?? item["qualityName"]).isEmpty
-                ? "自动"
-                : stringValue(item["name"] ?? item["qualityName"])
-            let defCode = stringValue(item["def"] ?? item["definitionCode"])
             let isDRM = boolValue(item["isDRM"] ?? item["drm"]) || fullURL.lowercased().contains("drm")
-            options.append(MGTVStreamOption(qualityName: name, definitionCode: defCode, url: fullURL, isDRM: isDRM))
+            options.append(MGTVStreamOption(
+                qualityName: name,
+                definitionCode: defCode,
+                url: fullURL,
+                isDRM: isDRM,
+                isVIPLocked: false
+            ))
         }
 
-        // Prefer higher-definition non-DRM streams first.
         options.sort { lhs, rhs in
             qualityRank(lhs.qualityName) > qualityRank(rhs.qualityName)
         }
 
         let headers = (data["headers"] as? [String: String]) ?? defaultPlaybackHeaders()
         let explicitFallback = boolValue(data["requiresWebKitFallback"])
-        let hasUsableNative = options.contains(where: { !$0.isDRM && !$0.url.isEmpty })
+        let hasUsableNative = options.contains(where: { !$0.isDRM && !$0.isVIPLocked && !$0.url.isEmpty })
 
         return MGTVResolvedPlayback(
             clipId: clipId,
@@ -294,22 +470,42 @@ public enum MGTVResponseParser {
         return items.compactMap { dict in
             let content = stringValue(dict["content"]).trimmingCharacters(in: .whitespacesAndNewlines)
             guard !content.isEmpty else { return nil }
-            let rawTime = doubleValue(dict["time"])
-            // Mango TV danmaku timestamps are typically in milliseconds.
-            let seconds = rawTime > 10_000 ? rawTime / 1000.0 : rawTime
-            let id = stringValue(dict["id"]).isEmpty ? UUID().uuidString : stringValue(dict["id"])
+            // Mango TV rdbarrage `time` is ALWAYS in milliseconds (e.g. 560 -> 0.56s).
+            let rawTimeMs = doubleValue(dict["time"])
+            let seconds = max(0, rawTimeMs / 1000.0)
+            let id = stringValue(dict["ids"] ?? dict["id"]).isEmpty ? UUID().uuidString : stringValue(dict["ids"] ?? dict["id"])
             let color = stringValue(dict["v2_color"] ?? dict["color"]).isEmpty ? "#FFFFFF" : stringValue(dict["v2_color"] ?? dict["color"])
             let isVIP = boolValue(dict["v2_up_count"]) || stringValue(dict["type"]) == "vip"
-            return MGTVDanmakuItem(id: id, timeSeconds: max(0, seconds), content: content, colorHex: color, isVIP: isVIP)
+            return MGTVDanmakuItem(id: id, timeSeconds: seconds, content: content, colorHex: color, isVIP: isVIP)
         }
+    }
+
+    public static func extractMangoIDs(from urlString: String) -> (clipId: String, videoId: String)? {
+        guard let regex = try? NSRegularExpression(pattern: #"/(?:b|h)/(\d+)(?:/(\d+))?\.html"#),
+              let match = regex.firstMatch(in: urlString, range: NSRange(urlString.startIndex..., in: urlString)) else {
+            return nil
+        }
+        let clipRange = Range(match.range(at: 1), in: urlString)
+        let vidRange = match.range(at: 2).location != NSNotFound ? Range(match.range(at: 2), in: urlString) : nil
+        let clipId = clipRange.map { String(urlString[$0]) } ?? ""
+        let videoId = vidRange.map { String(urlString[$0]) } ?? ""
+        guard !clipId.isEmpty else { return nil }
+        return (clipId, videoId)
     }
 
     public static func defaultPlaybackHeaders() -> [String: String] {
         [
             "Referer": "https://www.mgtv.com/",
             "Origin": "https://www.mgtv.com",
-            "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
+            "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
         ]
+    }
+
+    private static func extractCornerText(_ any: Any?) -> String {
+        if let dict = any as? [String: Any] {
+            return stringValue(dict["text"] ?? dict["title"])
+        }
+        return stringValue(any)
     }
 
     private static func qualityRank(_ name: String) -> Int {

@@ -9,49 +9,56 @@ public struct PosterCardView: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            ZStack(alignment: .topTrailing) {
-                posterBackground
-                    .aspectRatio(0.72, contentMode: .fit)
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .overlay(alignment: .bottomLeading) {
-                        if !show.updateInfo.isEmpty || !show.score.isEmpty {
-                            HStack(spacing: 6) {
-                                if !show.updateInfo.isEmpty {
-                                    Text(show.updateInfo)
-                                        .font(.caption2.weight(.medium))
-                                        .lineLimit(1)
-                                }
-                                Spacer(minLength: 4)
-                                if !show.score.isEmpty {
-                                    Text(show.score)
-                                        .font(.caption2.weight(.bold))
-                                        .foregroundStyle(Color.orange)
-                                }
-                            }
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 5)
-                            .background(
-                                LinearGradient(
-                                    colors: [.clear, .black.opacity(0.78)],
-                                    startPoint: .top,
-                                    endPoint: .bottom
-                                )
-                            )
-                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        }
+            // Strictly lock the card's 0.72 aspect box BEFORE overlaying the scaledToFill image,
+            // preventing landscape banners from ever overflowing neighboring grid columns.
+            Color.clear
+                .aspectRatio(0.72, contentMode: .fit)
+                .overlay {
+                    CachedMGTVImage(urlString: show.coverURL) {
+                        placeholderGradient
                     }
-
-                if !show.badgeText.isEmpty {
-                    Text(show.badgeText)
-                        .font(.caption2.weight(.bold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(Color.orange.gradient, in: Capsule())
-                        .padding(7)
                 }
-            }
+                .clipped()
+                .overlay(alignment: .bottomLeading) {
+                    if !show.updateInfo.isEmpty || !show.score.isEmpty {
+                        HStack(spacing: 6) {
+                            if !show.updateInfo.isEmpty {
+                                Text(show.updateInfo)
+                                    .font(.caption2.weight(.medium))
+                                    .lineLimit(1)
+                            }
+                            Spacer(minLength: 4)
+                            if !show.score.isEmpty {
+                                Text(show.score)
+                                    .font(.caption2.weight(.bold))
+                                    .foregroundStyle(Color.orange)
+                            }
+                        }
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(
+                            LinearGradient(
+                                colors: [.clear, .black.opacity(0.82)],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
+                    }
+                }
+                .overlay(alignment: .topTrailing) {
+                    if !show.badgeText.isEmpty {
+                        Text(show.badgeText)
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(Color.orange.gradient, in: Capsule())
+                            .padding(7)
+                    }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
 
             Text(show.title)
                 .font(.subheadline.weight(.semibold))
@@ -67,27 +74,11 @@ public struct PosterCardView: View {
         }
     }
 
-    @ViewBuilder
-    private var posterBackground: some View {
-        if let url = URL(string: show.coverURL), !show.coverURL.isEmpty {
-            AsyncImage(url: url) { phase in
-                switch phase {
-                case .success(let image):
-                    image.resizable().scaledToFill()
-                default:
-                    placeholderGradient
-                }
-            }
-        } else {
-            placeholderGradient
-        }
-    }
-
     private var placeholderGradient: some View {
         LinearGradient(
             colors: [
-                Color(red: 1.0, green: 0.45, blue: 0.09).opacity(0.55),
-                Color(red: 0.16, green: 0.10, blue: 0.08)
+                Color(red: 1.0, green: 0.45, blue: 0.09).opacity(0.45),
+                Color(red: 0.14, green: 0.10, blue: 0.08)
             ],
             startPoint: .topLeading,
             endPoint: .bottomTrailing
@@ -96,11 +87,12 @@ public struct PosterCardView: View {
             VStack(spacing: 6) {
                 Image(systemName: "play.tv.fill")
                     .font(.title2)
-                    .foregroundStyle(.white.opacity(0.7))
+                    .foregroundStyle(.white.opacity(0.65))
                 Text(show.title)
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(.white.opacity(0.9))
+                    .foregroundStyle(.white.opacity(0.88))
                     .multilineTextAlignment(.center)
+                    .lineLimit(3)
                     .padding(.horizontal, 8)
             }
         )

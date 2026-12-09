@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// GuoDuo/Netflix-inspired adaptive home view tailored for iPhone Duo's 7.6" inner display
-/// and compact outer display, avoiding inner camera occlusions and automatically scaling grid columns.
+/// and compact outer display, avoiding inner camera occlusions and the Duo floating side dock.
 public struct HomeView: View {
     public let layout: DuoResolvedLayout
     @ObservedObject var dataService: MGTVDataService
@@ -9,6 +9,12 @@ public struct HomeView: View {
 
     @State private var selectedChannel: MGTVChannel = MGTVChannel.defaults[0]
     @State private var currentPage: Int = 1
+
+    /// Extra trailing clearance on iPhone Duo unfolded landscape so the system status ring
+    /// and floating vertical tab dock never cover the rightmost cards.
+    private var trailingInset: CGFloat {
+        layout.posture == .innerLandscapeSplit ? 74 : 16
+    }
 
     public var body: some View {
         NavigationStack {
@@ -21,7 +27,8 @@ public struct HomeView: View {
 
                     if let hero = shows.first {
                         heroBanner(show: hero)
-                            .padding(.horizontal)
+                            .padding(.leading, 16)
+                            .padding(.trailing, trailingInset)
                     }
 
                     if !dataService.watchHistory.isEmpty && selectedChannel.id == "1000" {
@@ -38,11 +45,15 @@ public struct HomeView: View {
                                     .scaleEffect(0.85)
                             }
                         }
-                        .padding(.horizontal)
+                        .padding(.leading, 16)
+                        .padding(.trailing, trailingInset)
 
+                        let gridCount = layout.posture == .innerLandscapeSplit
+                            ? max(4, layout.recommendedGridColumns - 1)
+                            : layout.recommendedGridColumns
                         let columns = Array(
                             repeating: GridItem(.flexible(), spacing: 14),
-                            count: layout.recommendedGridColumns
+                            count: gridCount
                         )
 
                         LazyVGrid(columns: columns, spacing: 18) {
@@ -55,7 +66,8 @@ public struct HomeView: View {
                                 .buttonStyle(.plain)
                             }
                         }
-                        .padding(.horizontal)
+                        .padding(.leading, 16)
+                        .padding(.trailing, trailingInset)
 
                         Button {
                             currentPage += 1
@@ -72,7 +84,8 @@ public struct HomeView: View {
                             .padding(.vertical, 12)
                             .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
                         }
-                        .padding(.horizontal)
+                        .padding(.leading, 16)
+                        .padding(.trailing, trailingInset)
                         .padding(.top, 4)
                     }
                 }
@@ -121,73 +134,70 @@ public struct HomeView: View {
                     .buttonStyle(.plain)
                 }
             }
-            .padding(.horizontal)
+            .padding(.leading, 16)
+            .padding(.trailing, trailingInset)
         }
     }
 
     private func heroBanner(show: MGTVShow) -> some View {
-        let heroHeight: CGFloat = layout.posture.isUnfoldedOrLarge ? 250 : 200
+        let heroHeight: CGFloat = layout.posture.isUnfoldedOrLarge ? 230 : 190
         return Button {
             playbackSession.openShow(show)
         } label: {
-            ZStack(alignment: .bottomLeading) {
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .fill(
+            Color.clear
+                .frame(maxWidth: .infinity)
+                .frame(height: heroHeight)
+                .overlay {
+                    CachedMGTVImage(urlString: show.bannerURL) {
                         LinearGradient(
                             colors: [Color.orange.opacity(0.65), Color.black.opacity(0.92)],
                             startPoint: .topTrailing,
                             endPoint: .bottomLeading
                         )
+                    }
+                }
+                .clipped()
+                .overlay {
+                    LinearGradient(
+                        colors: [.clear, .black.opacity(0.86)],
+                        startPoint: .center,
+                        endPoint: .bottom
                     )
-                    .overlay {
-                        if let url = URL(string: show.coverURL), !show.coverURL.isEmpty {
-                            AsyncImage(url: url) { image in
-                                image.resizable().scaledToFill()
-                            } placeholder: {
-                                Color.clear
+                }
+                .overlay(alignment: .bottomLeading) {
+                    HStack(alignment: .bottom) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            if !show.badgeText.isEmpty {
+                                Text(show.badgeText)
+                                    .font(.caption2.weight(.bold))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(Color.orange, in: Capsule())
+                            }
+                            Text(show.title)
+                                .font(.title2.weight(.bold))
+                                .foregroundStyle(.white)
+                                .lineLimit(1)
+                            if !show.subtitle.isEmpty {
+                                Text(show.subtitle)
+                                    .font(.caption)
+                                    .foregroundStyle(.white.opacity(0.88))
+                                    .lineLimit(2)
                             }
                         }
+                        Spacer(minLength: 12)
+                        Label("立即播放", systemImage: "play.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.black)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 10)
+                            .background(.white, in: Capsule())
                     }
-                    .frame(height: heroHeight)
-                    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-
-                LinearGradient(
-                    colors: [.clear, .black.opacity(0.85)],
-                    startPoint: .center,
-                    endPoint: .bottom
-                )
-                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-
-                HStack(alignment: .bottom) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        if !show.badgeText.isEmpty {
-                            Text(show.badgeText)
-                                .font(.caption2.weight(.bold))
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 3)
-                                .background(Color.orange, in: Capsule())
-                        }
-                        Text(show.title)
-                            .font(.title2.weight(.bold))
-                            .foregroundStyle(.white)
-                        if !show.subtitle.isEmpty {
-                            Text(show.subtitle)
-                                .font(.caption)
-                                .foregroundStyle(.white.opacity(0.85))
-                                .lineLimit(2)
-                        }
-                    }
-                    Spacer()
-                    Label("立即播放", systemImage: "play.fill")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.black)
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 10)
-                        .background(.white, in: Capsule())
+                    .padding(18)
                 }
-                .padding(18)
-            }
+                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
         }
         .buttonStyle(.plain)
     }
@@ -196,7 +206,7 @@ public struct HomeView: View {
         VStack(alignment: .leading, spacing: 10) {
             Text("继续观看")
                 .font(.headline)
-                .padding(.horizontal)
+                .padding(.horizontal, 16)
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 12) {
@@ -225,7 +235,8 @@ public struct HomeView: View {
                         .buttonStyle(.plain)
                     }
                 }
-                .padding(.horizontal)
+                .padding(.leading, 16)
+                .padding(.trailing, trailingInset)
             }
         }
     }
