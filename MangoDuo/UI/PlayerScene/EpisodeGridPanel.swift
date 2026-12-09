@@ -1,8 +1,8 @@
 import SwiftUI
 
 public enum EpisodeGridStyle {
-    case outerOneHanded    // 4-column thumb-friendly pills on outer folded screen
-    case innerSidePanel    // 3-column compact tiles in unfolded landscape right pane
+    case outerOneHanded    // 3-column thumb-friendly pills on outer folded screen (fits "第12期" + VIP)
+    case innerSidePanel    // Adaptive tiles in unfolded landscape right pane
     case tabletopCompact   // Wide dense grid in half-fold tabletop lower deck
     case standard          // Default adaptive grid for portrait unfolded / iPad
 }
@@ -31,13 +31,36 @@ public struct EpisodeGridPanel: View {
                 )
                 .padding(.top, 28)
             } else {
-                LazyVGrid(columns: gridColumns, spacing: 10) {
-                    ForEach(session.episodes) { episode in
-                        let isCurrent = session.currentEpisode?.videoId == episode.videoId
+                VStack(spacing: 12) {
+                    LazyVGrid(columns: gridColumns, spacing: 10) {
+                        ForEach(session.episodes) { episode in
+                            let isCurrent = session.currentEpisode?.videoId == episode.videoId
+                            Button {
+                                Task { await session.playEpisode(episode, startAt: 0) }
+                            } label: {
+                                episodeCell(episode: episode, isCurrent: isCurrent)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+
+                    if session.hasMoreEpisodes {
                         Button {
-                            Task { await session.playEpisode(episode, startAt: 0) }
+                            Task { await session.loadMoreEpisodes() }
                         } label: {
-                            episodeCell(episode: episode, isCurrent: isCurrent)
+                            HStack(spacing: 6) {
+                                Spacer()
+                                if session.isLoadingMoreEpisodes {
+                                    ProgressView().scaleEffect(0.8)
+                                } else {
+                                    Image(systemName: "arrow.down.circle")
+                                    Text("加载更多分集（当前 \(session.episodes.count) 集）")
+                                        .font(.caption.weight(.semibold))
+                                }
+                                Spacer()
+                            }
+                            .padding(.vertical, 10)
+                            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 10))
                         }
                         .buttonStyle(.plain)
                     }
@@ -50,13 +73,13 @@ public struct EpisodeGridPanel: View {
     private var gridColumns: [GridItem] {
         switch layoutStyle {
         case .outerOneHanded:
-            return Array(repeating: GridItem(.flexible(), spacing: 8), count: 4)
+            return Array(repeating: GridItem(.flexible(), spacing: 8), count: 3)
         case .innerSidePanel:
-            return [GridItem(.adaptive(minimum: 74), spacing: 8)]
+            return [GridItem(.adaptive(minimum: 104), spacing: 8)]
         case .tabletopCompact:
-            return [GridItem(.adaptive(minimum: 84), spacing: 8)]
+            return [GridItem(.adaptive(minimum: 112), spacing: 8)]
         case .standard:
-            return [GridItem(.adaptive(minimum: 112), spacing: 10)]
+            return [GridItem(.adaptive(minimum: 132), spacing: 10)]
         }
     }
 
@@ -73,6 +96,7 @@ public struct EpisodeGridPanel: View {
                     .font(.caption.weight(.bold))
                     .foregroundStyle(isCurrent ? .orange : .primary)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.8)
                 Spacer(minLength: 2)
                 if episode.isVIP {
                     Text("VIP")
@@ -89,7 +113,7 @@ public struct EpisodeGridPanel: View {
                             in: Capsule()
                         )
                 } else if episode.isTrailer {
-                    Text("预")
+                    Text("看点")
                         .font(.system(size: 8.5, weight: .bold))
                         .foregroundStyle(.white)
                         .padding(.horizontal, 4)
@@ -98,11 +122,11 @@ public struct EpisodeGridPanel: View {
                 }
             }
 
-            if layoutStyle == .standard && !episode.subTitle.isEmpty {
+            if !episode.subTitle.isEmpty && episode.subTitle != episode.indexLabel && layoutStyle != .outerOneHanded {
                 Text(episode.subTitle)
                     .font(.caption2)
                     .foregroundStyle(.secondary)
-                    .lineLimit(2)
+                    .lineLimit(1)
             } else if !episode.durationText.isEmpty {
                 Text(episode.durationText)
                     .font(.caption2.monospacedDigit())
@@ -110,8 +134,8 @@ public struct EpisodeGridPanel: View {
                     .lineLimit(1)
             }
         }
-        .padding(.horizontal, layoutStyle == .outerOneHanded ? 8 : 10)
-        .padding(.vertical, layoutStyle == .outerOneHanded ? 10 : 9)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 9)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
             isCurrent

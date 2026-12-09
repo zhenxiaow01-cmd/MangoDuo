@@ -325,14 +325,18 @@ public enum MGTVResponseParser {
             let clipId = stringValue(dict["clip_id"] ?? dict["clipId"]).isEmpty
                 ? fallbackClipId
                 : stringValue(dict["clip_id"] ?? dict["clipId"])
-            let t1 = stringValue(dict["t1"] ?? dict["title"])
-            let t2 = stringValue(dict["t2"] ?? dict["t3"] ?? dict["subTitle"])
+            let t1 = stringValue(dict["t1"] ?? dict["title"]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let t2 = stringValue(dict["t2"] ?? dict["t3"] ?? dict["subTitle"]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let t3 = stringValue(dict["t3"]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let t4 = stringValue(dict["t4"]).trimmingCharacters(in: .whitespacesAndNewlines)
             let duration = stringValue(dict["time"] ?? dict["durationText"])
             let cover = normalizeImageURL(stringValue(dict["img"] ?? dict["coverURL"]))
             let isVIP = boolValue(dict["isvip"] ?? dict["isVIP"])
-            let isTrailer = stringValue(dict["isIntact"]) == "2" || t1.contains("预告") || t2.contains("预告") || t1.contains("花絮")
-            let indexLabel = t1.isEmpty ? "\(idx + 1)" : t1
-            let title = t2.isEmpty ? (t1.isEmpty ? "第\(idx + 1)集" : "第\(t1)集") : t2
+            let intact = stringValue(dict["isIntact"])
+            let isTrailer = intact == "2" || intact == "3" || t1.contains("预告") || t2.contains("预告") || t1.contains("花絮") || t3.contains("看点")
+
+            let indexLabel = resolveEpisodeLabel(t1: t1, t2: t2, t3: t3, t4: t4, intact: intact, fallbackIndex: idx + 1)
+            let title = t2.isEmpty ? indexLabel : t2
 
             return MGTVEpisode(
                 videoId: videoId,
@@ -499,6 +503,63 @@ public enum MGTVResponseParser {
             "Origin": "https://www.mgtv.com",
             "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
         ]
+    }
+
+    /// Produces clean human-readable labels ("第1集", "第1期", "加更第1期", "先导片", "看点")
+    /// instead of bare numbers "1, 2, 3".
+    public static func resolveEpisodeLabel(
+        t1: String,
+        t2: String,
+        t3: String,
+        t4: String,
+        intact: String,
+        fallbackIndex: Int
+    ) -> String {
+        // 1. TV dramas & anime explicitly provide "第1集", "第2集" in `t4`.
+        if t4.hasPrefix("第") && (t4.contains("集") || t4.contains("期")) {
+            if intact == "3" || t3.contains("看点") {
+                return "\(t4)·看点"
+            }
+            return t4
+        }
+
+        // 2. Special variety labels (加更版 / 先导片 / 纯享版 / 超前企划 / 衍生).
+        for special in ["加更版", "加更", "先导片", "先导", "纯享版", "超前企划", "会员版", "彩蛋"] {
+            if t2.hasPrefix(special) || t1.contains(special) {
+                if let matched = firstRegexMatch(#"第\d+[期集]"#, in: t3) {
+                    return "\(special.replacingOccurrences(of: "版", with: ""))\(matched)"
+                }
+                return special
+            }
+        }
+
+        // 3. Extract explicit "第X期" or "第X集" from t2 or t3 (e.g. "第1期：再见朋友！").
+        if let matched = firstRegexMatch(#"第\d+[期集]"#, in: t2) ?? firstRegexMatch(#"第\d+[期集]"#, in: t3) {
+            return matched
+        }
+
+        // 4. If t1 already contains Chinese unit (集/期/话/番外/正片), keep it directly.
+        if !t1.isEmpty && (t1.contains("集") || t1.contains("期") || t1.contains("话") || t1.contains("正片") || t1.contains("预告")) {
+            return t1
+        }
+
+        // 5. Numeric t1: if t4 looks like a broadcast date (YYYY-MM-DD), it's a variety show ("第X期"); otherwise "第X集".
+        let num = t1.isEmpty ? "\(fallbackIndex)" : t1
+        let isDateFormat = firstRegexMatch(#"^\d{4}-\d{2}-\d{2}"#, in: t4) != nil
+        if isDateFormat {
+            return "第\(num)期"
+        }
+        return "第\(num)集"
+    }
+
+    private static func firstRegexMatch(_ pattern: String, in text: String) -> String? {
+        guard !text.isEmpty,
+              let regex = try? NSRegularExpression(pattern: pattern),
+              let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+              let range = Range(match.range, in: text) else {
+            return nil
+        }
+        return String(text[range])
     }
 
     private static func extractCornerText(_ any: Any?) -> String {

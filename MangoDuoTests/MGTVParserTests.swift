@@ -115,6 +115,48 @@ final class MGTVParserTests: XCTestCase {
         XCTAssertEqual(resolved.preferredNativeStream?.url, "https://web-disp.titan.mgtv.com/atcl?pm2=def")
     }
 
+    func testEpisodeLabelDistinguishesVarietyQiAndDramaJi() {
+        let varietyLabel = MGTVResponseParser.resolveEpisodeLabel(
+            t1: "1",
+            t2: "第1期：再见朋友！出发前采",
+            t3: "后会友期 第1期：再见朋友！出发前采",
+            t4: "2026-10-22",
+            intact: "1",
+            fallbackIndex: 1
+        )
+        XCTAssertEqual(varietyLabel, "第1期")
+
+        let bonusLabel = MGTVResponseParser.resolveEpisodeLabel(
+            t1: "3",
+            t2: "加更版：厉娜怒怼许飞现场翻脸",
+            t3: "后会友期 加更版第1期：旧友分享旅行心愿",
+            t4: "2026-10-23",
+            intact: "1",
+            fallbackIndex: 3
+        )
+        XCTAssertEqual(bonusLabel, "加更第1期")
+
+        let dramaLabel = MGTVResponseParser.resolveEpisodeLabel(
+            t1: "2",
+            t2: "云似假扮姐姐复仇楚王府",
+            t3: "天命·成凰 第2集",
+            t4: "第2集",
+            intact: "1",
+            fallbackIndex: 2
+        )
+        XCTAssertEqual(dramaLabel, "第2集")
+
+        let highlightLabel = MGTVResponseParser.resolveEpisodeLabel(
+            t1: "3",
+            t2: "九王怒斩粮官",
+            t3: "《天命·成凰》第3集看点：九王怒斩粮官",
+            t4: "第3集",
+            intact: "3",
+            fallbackIndex: 3
+        )
+        XCTAssertEqual(highlightLabel, "第3集·看点")
+    }
+
     func testParsePlaybackFallsBackToMobileWebKitWhenEmpty() {
         let resolved = MGTVResponseParser.parsePlayback(
             from: Data("{}".utf8),

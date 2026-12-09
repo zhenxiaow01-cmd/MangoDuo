@@ -72,6 +72,7 @@ public final class PlayerUserPreferences: ObservableObject {
         static let danmakuAreaFraction = "md.danmakuAreaFraction"
         static let defaultPlaybackRate = "md.defaultRate"
         static let preferredQuality = "md.preferredQuality"
+        static let autoPlayNext = "md.autoPlayNext"
     }
 
     @Published public var enginePreference: PlaybackEnginePreference {
@@ -110,6 +111,9 @@ public final class PlayerUserPreferences: ObservableObject {
     @Published public var preferredQualityName: String {
         didSet { UserDefaults.standard.set(preferredQualityName, forKey: Keys.preferredQuality) }
     }
+    @Published public var autoPlayNextEpisode: Bool {
+        didSet { UserDefaults.standard.set(autoPlayNextEpisode, forKey: Keys.autoPlayNext) }
+    }
 
     public init() {
         let ud = UserDefaults.standard
@@ -125,5 +129,6 @@ public final class PlayerUserPreferences: ObservableObject {
         self.danmakuAreaFraction = ud.object(forKey: Keys.danmakuAreaFraction) as? Double ?? 0.45
         self.defaultPlaybackRate = ud.object(forKey: Keys.defaultPlaybackRate) as? Double ?? 1.0
         self.preferredQualityName = ud.string(forKey: Keys.preferredQuality) ?? "自动最高"
+        self.autoPlayNextEpisode = ud.object(forKey: Keys.autoPlayNext) as? Bool ?? true
     }
 }

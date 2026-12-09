@@ -232,16 +232,23 @@ public struct TabletopControlDeck: View {
                             .foregroundStyle(.white.opacity(0.45))
                     }
 
-                    // Slim tactile progress track
-                    VStack(spacing: 4) {
-                        ZStack(alignment: .leading) {
-                            Capsule()
-                                .fill(Color.white.opacity(0.16))
-                                .frame(height: 6)
-                            Capsule()
-                                .fill(Color.orange.gradient)
-                                .frame(width: max(8, (geo.size.width - 36) * progress), height: 6)
-                        }
+                    // Tap-anywhere-to-seek progress track on the tabletop deck
+                    VStack(spacing: 2) {
+                        TapSeekProgressBar(
+                            currentTime: shownTime,
+                            duration: session.duration,
+                            trackHeight: 6,
+                            onScrubbingChanged: { scrubbing, preview in
+                                isTrackpadScrubbing = scrubbing
+                                if scrubbing {
+                                    scrubBaseTime = session.currentTime
+                                    scrubTargetTime = preview
+                                }
+                            },
+                            onCommitSeek: { target in
+                                session.seek(to: target)
+                            }
+                        )
                         HStack {
                             Text(PlayerGestureOverlay.formatTime(shownTime))
                             Spacer()

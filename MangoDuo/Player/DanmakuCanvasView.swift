@@ -1,24 +1,42 @@
+import AVFoundation
 import SwiftUI
 
-/// 120Hz-capable SwiftUI Canvas danmaku overlay synchronized with `PlaybackSessionStore.currentTime`.
+/// True 120Hz ProMotion SwiftUI Canvas danmaku renderer:
+/// - Reads live sub-millisecond playback clock directly from `AVPlayer.currentTime()` every display frame
+///   (eliminating the 0.5s 2fps stutter from periodic observers!)
+/// - Caches the pre-scheduled `DanmakuScheduler` so bullets NEVER jump vertically or re-sort per frame.
 public struct DanmakuCanvasView: View {
     public let items: [MGTVDanmakuItem]
-    public let currentTime: Double
+    public let avPlayer: AVPlayer
+    public let isUsingNativePlayer: Bool
+    public let fallbackTime: Double
+    public let isPlaying: Bool
     public let isEnabled: Bool
     public let fontSize: Double
     public let opacity: Double
     public let areaFraction: Double
 
+    @State private var cachedScheduler = DanmakuScheduler(items: [], displayDuration: 8.0, laneCount: 6)
+    @State private var cachedLaneCount: Int = 6
+    @State private var cachedItemCount: Int = 0
+    @State private var cachedLastItemID: String = ""
+
     public init(
         items: [MGTVDanmakuItem],
-        currentTime: Double,
+        avPlayer: AVPlayer,
+        isUsingNativePlayer: Bool,
+        fallbackTime: Double,
+        isPlaying: Bool,
         isEnabled: Bool,
         fontSize: Double,
         opacity: Double,
         areaFraction: Double
     ) {
         self.items = items
-        self.currentTime = currentTime
+        self.avPlayer = avPlayer
+        self.isUsingNativePlayer = isUsingNativePlayer
+        self.fallbackTime = fallbackTime
+        self.isPlaying = isPlaying
         self.isEnabled = isEnabled
         self.fontSize = fontSize
         self.opacity = opacity
@@ -27,35 +45,76 @@ public struct DanmakuCanvasView: View {
 
     public var body: some View {
         if isEnabled && !items.isEmpty {
-            TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { _ in
-                Canvas { context, size in
-                    let usableHeight = max(size.height * areaFraction, 60)
-                    let laneHeight = CGFloat(fontSize) + 12
-                    let laneCount = max(1, Int(usableHeight / laneHeight))
-                    let scheduler = DanmakuScheduler(items: items, displayDuration: 7.5, laneCount: laneCount)
-                    let active = scheduler.activeItems(at: currentTime)
+            GeometryReader { geo in
+                let usableHeight = max(geo.size.height * areaFraction, 64)
+                let laneHeight = CGFloat(fontSize) + 12
+                let targetLanes = max(1, Int(usableHeight / laneHeight))
 
-                    for bullet in active {
-                        let y = 12 + CGFloat(bullet.lane) * laneHeight
-                        let estimatedTextWidth = CGFloat(bullet.content.count) * CGFloat(fontSize) * 0.95 + 24
-                        let totalTravel = size.width + estimatedTextWidth
-                        let x = size.width - CGFloat(bullet.progress) * totalTravel
+                TimelineView(.animation(paused: !isPlaying)) { _ in
+                    Canvas(opaque: false, colorMode: .nonLinear, rendersAsynchronously: true) { context, size in
+                        let liveTime = livePlaybackSeconds()
+                        let active = cachedScheduler.activeItems(at: liveTime)
+                        guard !active.isEmpty else { return }
 
-                        let textColor = Color(hex: bullet.colorHex) ?? .white
-                        let shadowText = Text(bullet.content)
-                            .font(.system(size: fontSize, weight: .semibold))
-                            .foregroundStyle(Color.black.opacity(opacity * 0.8))
-                        let mainText = Text(bullet.content)
-                            .font(.system(size: fontSize, weight: .semibold))
-                            .foregroundStyle(textColor.opacity(opacity))
+                        for bullet in active {
+                            let y = 12 + CGFloat(bullet.lane) * laneHeight
+                            let textColor = Color(hex: bullet.colorHex) ?? .white
 
-                        context.draw(shadowText, at: CGPoint(x: x + 1, y: y + 1), anchor: .topLeading)
-                        context.draw(mainText, at: CGPoint(x: x, y: y), anchor: .topLeading)
+                            let mainText = Text(bullet.content)
+                                .font(.system(size: fontSize, weight: .semibold))
+                                .foregroundStyle(textColor.opacity(opacity))
+                            let resolvedMain = context.resolve(mainText)
+                            let textWidth = resolvedMain.measure(in: CGSize(width: 1200, height: laneHeight)).width
+
+                            let totalTravel = size.width + textWidth + 32
+                            let x = size.width + 16 - CGFloat(bullet.progress) * totalTravel
+
+                            let shadowText = Text(bullet.content)
+                                .font(.system(size: fontSize, weight: .semibold))
+                                .foregroundStyle(Color.black.opacity(opacity * 0.78))
+                            let resolvedShadow = context.resolve(shadowText)
+
+                            context.draw(resolvedShadow, at: CGPoint(x: x + 1.2, y: y + 1.2), anchor: .topLeading)
+                            context.draw(resolvedMain, at: CGPoint(x: x, y: y), anchor: .topLeading)
+                        }
                     }
+                }
+                .onAppear {
+                    rebuildScheduleIfNeeded(lanes: targetLanes)
+                }
+                .onChange(of: items.count) { _, _ in
+                    rebuildScheduleIfNeeded(lanes: targetLanes)
+                }
+                .onChange(of: items.last?.id ?? "") { _, _ in
+                    rebuildScheduleIfNeeded(lanes: targetLanes)
+                }
+                .onChange(of: targetLanes) { _, newLanes in
+                    rebuildScheduleIfNeeded(lanes: newLanes)
                 }
             }
             .allowsHitTesting(false)
         }
+    }
+
+    private func livePlaybackSeconds() -> Double {
+        if isUsingNativePlayer {
+            let sec = avPlayer.currentTime().seconds
+            if sec.isFinite && sec >= 0 {
+                return sec
+            }
+        }
+        return fallbackTime
+    }
+
+    private func rebuildScheduleIfNeeded(lanes: Int) {
+        let lastID = items.last?.id ?? ""
+        guard lanes != cachedLaneCount || items.count != cachedItemCount || lastID != cachedLastItemID else {
+            return
+        }
+        cachedLaneCount = lanes
+        cachedItemCount = items.count
+        cachedLastItemID = lastID
+        cachedScheduler = DanmakuScheduler(items: items, displayDuration: 8.2, laneCount: lanes)
     }
 }
 

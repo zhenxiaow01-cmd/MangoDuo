@@ -2,6 +2,7 @@ import SwiftUI
 
 @main
 struct MangoDuoApp: App {
+    @Environment(\.scenePhase) private var scenePhase
     @StateObject private var preferences: PlayerUserPreferences
     @StateObject private var postureStore = DuoPostureStore()
     @StateObject private var playbackSession: PlaybackSessionStore
@@ -34,6 +35,9 @@ struct MangoDuoApp: App {
             .observeDuoHinge(store: postureStore)
             .preferredColorScheme(preferences.appearance.colorScheme)
             .tint(Color("AccentColor"))
+            .onChange(of: scenePhase) { _, newPhase in
+                playbackSession.handleScenePhaseChange(newPhase)
+            }
         }
     }
 }

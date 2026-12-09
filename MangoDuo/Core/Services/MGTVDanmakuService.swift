@@ -1,6 +1,6 @@
 import Foundation
 
-/// Active rendered danmaku item positioned on a non-overlapping horizontal lane.
+/// Active rendered danmaku item positioned on a stable, non-overlapping horizontal lane.
 public struct ActiveDanmakuLaneItem: Identifiable, Equatable, Sendable {
     public let id: String
     public let content: String
@@ -9,51 +9,99 @@ public struct ActiveDanmakuLaneItem: Identifiable, Equatable, Sendable {
     public let progress: Double // 0.0 (entering right edge) -> 1.0 (exiting left edge)
 }
 
-/// Pure, deterministic danmaku timeline scheduler preventing lane overlaps (unit-tested in MangoDuoTests).
+/// Pre-assigned danmaku entry with a permanent lane so bullets NEVER jump vertically mid-flight.
+public struct ScheduledDanmakuItem: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let timeSeconds: Double
+    public let content: String
+    public let colorHex: String
+    public let lane: Int
+    public let duration: Double
+}
+
+/// Pure, deterministic, O(log N) danmaku timeline scheduler:
+/// - Pre-assigns stable non-overlapping lanes ONCE when items/lanes change (zero vertical lane jumping!)
+/// - Uses binary search in `activeItems(at:)` so 120Hz rendering does near-zero work per frame.
 public struct DanmakuScheduler: Sendable {
-    public let items: [MGTVDanmakuItem]
+    public let scheduled: [ScheduledDanmakuItem]
     public let displayDuration: Double
     public let laneCount: Int
 
-    public init(items: [MGTVDanmakuItem], displayDuration: Double = 7.5, laneCount: Int = 6) {
-        self.items = items.sorted { $0.timeSeconds < $1.timeSeconds }
-        self.displayDuration = max(displayDuration, 2.0)
-        self.laneCount = max(laneCount, 1)
-    }
+    public init(items: [MGTVDanmakuItem], displayDuration: Double = 8.0, laneCount: Int = 6) {
+        let sorted = items.sorted { $0.timeSeconds < $1.timeSeconds }
+        let baseDur = max(displayDuration, 2.0)
+        let lanes = max(laneCount, 1)
+        self.displayDuration = baseDur
+        self.laneCount = lanes
 
-    public func activeItems(at currentTime: Double) -> [ActiveDanmakuLaneItem] {
-        let minTime = currentTime - displayDuration
-        let windowItems = items.filter { $0.timeSeconds >= minTime && $0.timeSeconds <= currentTime }
-        guard !windowItems.isEmpty else { return [] }
+        // Pre-allocate stable lanes across the entire timeline so a bullet keeps its exact Y-row
+        // from the moment it enters the right edge until it exits the left edge.
+        var laneAvailableAt = Array(repeating: -Double.greatestFiniteMagnitude, count: lanes)
+        var result: [ScheduledDanmakuItem] = []
+        result.reserveCapacity(sorted.count)
 
-        var laneLastStartTime = Array(repeating: -Double.greatestFiniteMagnitude, count: laneCount)
-        let minLaneSpacing = displayDuration * 0.28
-        var active: [ActiveDanmakuLaneItem] = []
+        for item in sorted {
+            // Longer bullets stay slightly faster-paced while keeping smooth readable travel time.
+            let charFactor = min(Double(item.content.count) * 0.06, 1.4)
+            let minGap = baseDur * 0.24 + charFactor
 
-        for item in windowItems {
-            let elapsed = currentTime - item.timeSeconds
-            let progress = min(max(elapsed / displayDuration, 0), 1)
-
-            // Pick the first lane whose previous bullet has cleared enough horizontal distance.
-            var assignedLane: Int? = nil
-            for laneIdx in 0..<laneCount {
-                if item.timeSeconds - laneLastStartTime[laneIdx] >= minLaneSpacing {
-                    assignedLane = laneIdx
+            var bestLane: Int? = nil
+            for idx in 0..<lanes {
+                if item.timeSeconds >= laneAvailableAt[idx] {
+                    bestLane = idx
                     break
                 }
             }
-            guard let lane = assignedLane else { continue }
-            laneLastStartTime[lane] = item.timeSeconds
+            guard let chosenLane = bestLane else { continue }
+            laneAvailableAt[chosenLane] = item.timeSeconds + minGap
 
+            result.append(
+                ScheduledDanmakuItem(
+                    id: item.id,
+                    timeSeconds: item.timeSeconds,
+                    content: item.content,
+                    colorHex: item.colorHex,
+                    lane: chosenLane,
+                    duration: baseDur
+                )
+            )
+        }
+        self.scheduled = result
+    }
+
+    public func activeItems(at currentTime: Double) -> [ActiveDanmakuLaneItem] {
+        guard !scheduled.isEmpty else { return [] }
+        let minTime = currentTime - displayDuration
+
+        // Binary search for the first bullet with timeSeconds >= minTime.
+        var lo = 0
+        var hi = scheduled.count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if scheduled[mid].timeSeconds < minTime {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+
+        var active: [ActiveDanmakuLaneItem] = []
+        var idx = lo
+        while idx < scheduled.count {
+            let item = scheduled[idx]
+            if item.timeSeconds > currentTime { break }
+            let elapsed = currentTime - item.timeSeconds
+            let progress = min(max(elapsed / item.duration, 0), 1)
             active.append(
                 ActiveDanmakuLaneItem(
                     id: item.id,
                     content: item.content,
                     colorHex: item.colorHex,
-                    lane: lane,
+                    lane: item.lane,
                     progress: progress
                 )
             )
+            idx += 1
         }
         return active
     }

@@ -16,6 +16,8 @@ public struct DuoPlayerSceneView: View {
     @State private var isFullScreenExpanded: Bool = false
     @State private var selectedPanelTab: SidePanelTab = .episodes
     @State private var autoHideTask: Task<Void, Never>? = nil
+    @State private var isDraggingSlider: Bool = false
+    @State private var sliderPreviewTime: Double = 0
 
     private enum SidePanelTab: String, CaseIterable {
         case episodes = "选集"
@@ -80,7 +82,10 @@ public struct DuoPlayerSceneView: View {
             if !session.isCleanScreen {
                 DanmakuCanvasView(
                     items: session.danmakuItems,
-                    currentTime: session.currentTime,
+                    avPlayer: session.avPlayer,
+                    isUsingNativePlayer: session.activeEngine == .nativeAVPlayer,
+                    fallbackTime: session.currentTime,
+                    isPlaying: session.isPlaying,
                     isEnabled: preferences.danmakuEnabled,
                     fontSize: preferences.danmakuFontSize,
                     opacity: preferences.danmakuOpacity,
@@ -215,18 +220,25 @@ public struct DuoPlayerSceneView: View {
 
             // Bottom transport bar (hidden in tabletop mode since controls live on lower OLED deck!)
             if !layout.posture.isHalfFolded && session.activeEngine == .nativeAVPlayer {
-                VStack(spacing: 6) {
-                    Slider(
-                        value: Binding(
-                            get: { session.currentTime },
-                            set: {
-                                session.seek(to: $0)
+                let shownTime = isDraggingSlider ? sliderPreviewTime : session.currentTime
+                VStack(spacing: 4) {
+                    TapSeekProgressBar(
+                        currentTime: shownTime,
+                        duration: session.duration,
+                        trackHeight: 4.5,
+                        onScrubbingChanged: { scrubbing, preview in
+                            isDraggingSlider = scrubbing
+                            sliderPreviewTime = preview
+                            if scrubbing {
+                                autoHideTask?.cancel()
+                            } else {
                                 scheduleControlsAutoHide()
                             }
-                        ),
-                        in: 0...max(session.duration, 1)
+                        },
+                        onCommitSeek: { target in
+                            session.seek(to: target)
+                        }
                     )
-                    .tint(.orange)
 
                     HStack(spacing: 12) {
                         Button {
@@ -244,7 +256,7 @@ public struct DuoPlayerSceneView: View {
                                 .foregroundStyle(.white)
                         }
 
-                        Text("\(PlayerGestureOverlay.formatTime(session.currentTime)) / \(PlayerGestureOverlay.formatTime(session.duration))")
+                        Text("\(PlayerGestureOverlay.formatTime(shownTime)) / \(PlayerGestureOverlay.formatTime(session.duration))")
                             .font(.caption2.monospacedDigit())
                             .foregroundStyle(.white.opacity(0.9))
 

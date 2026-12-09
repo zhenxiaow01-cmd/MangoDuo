@@ -32,4 +32,20 @@ final class DanmakuSchedulerTests: XCTestCase {
         XCTAssertEqual(active.map(\.id), ["now"])
         XCTAssertEqual(active[0].progress, 3.0 / 7.5, accuracy: 0.001)
     }
+
+    func testDanmakuKeepsStableLaneWhenEarlierBulletExits() {
+        let items = [
+            MGTVDanmakuItem(id: "first", timeSeconds: 1.0, content: "第一条", colorHex: "#FFFFFF", isVIP: false),
+            MGTVDanmakuItem(id: "second", timeSeconds: 1.5, content: "第二条", colorHex: "#FFFFFF", isVIP: false)
+        ]
+        let scheduler = DanmakuScheduler(items: items, displayDuration: 5.0, laneCount: 4)
+        let beforeExit = scheduler.activeItems(at: 4.0)
+        let afterExit = scheduler.activeItems(at: 6.2)
+
+        let secondBefore = beforeExit.first(where: { $0.id == "second" })
+        let secondAfter = afterExit.first(where: { $0.id == "second" })
+        XCTAssertNotNil(secondBefore)
+        XCTAssertNotNil(secondAfter)
+        XCTAssertEqual(secondBefore?.lane, secondAfter?.lane, "Bullet must never jump lanes mid-flight")
+    }
 }

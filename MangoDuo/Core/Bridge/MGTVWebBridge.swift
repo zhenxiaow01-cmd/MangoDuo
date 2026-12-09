@@ -76,6 +76,12 @@ public final class MGTVWebBridge: NSObject, ObservableObject {
     }
 
     public func refreshLoginStatus() async {
+        // Direct native URLSession lookup with shared cookies is faster and avoids CORS/hydration lag.
+        let nativeAccount = await MGTVNativeAPI.shared.fetchAccountInfo()
+        if nativeAccount.isLoggedIn {
+            self.account = nativeAccount
+            return
+        }
         do {
             let data = try await callBridgeJSON("window.__MGTVBridge.getLoginStatus()")
             if let decoded = try? JSONDecoder().decode(MGTVUserAccount.self, from: data) {

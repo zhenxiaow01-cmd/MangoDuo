@@ -12,6 +12,8 @@ import WebKit
 public final class PlaybackSessionStore: ObservableObject {
     @Published public var activeShow: MGTVShow? = nil
     @Published public var episodes: [MGTVEpisode] = []
+    @Published public var hasMoreEpisodes: Bool = false
+    @Published public var isLoadingMoreEpisodes: Bool = false
     @Published public var currentEpisode: MGTVEpisode? = nil
     @Published public var comments: [MGTVComment] = []
     @Published public var danmakuItems: [MGTVDanmakuItem] = []
@@ -38,6 +40,10 @@ public final class PlaybackSessionStore: ObservableObject {
 
     private var timeObserverToken: Any?
     private var itemStatusCancellable: AnyCancellable?
+    private var didPlayToEndCancellable: AnyCancellable?
+    private var activeLoadTask: Task<Void, Never>?
+    private var playbackToken = UUID()
+    private var episodesPage: Int = 1
     private var fallbackWatchdogTask: Task<Void, Never>?
     private var ambientTimerTask: Task<Void, Never>?
     private var videoOutput: AVPlayerItemVideoOutput?
@@ -77,7 +83,14 @@ public final class PlaybackSessionStore: ObservableObject {
     }
 
     public func openShow(_ show: MGTVShow, resumeSeconds: Double = 0) {
+        activeLoadTask?.cancel()
+        let token = UUID()
+        playbackToken = token
+
         activeShow = show
+        episodes = []
+        episodesPage = 1
+        hasMoreEpisodes = false
         isMinimizedMiniPlayer = false
         isPresentingPlayer = true
         isBuffering = true
@@ -85,13 +98,18 @@ public final class PlaybackSessionStore: ObservableObject {
         danmakuItems = []
         currentTime = resumeSeconds
 
-        Task {
+        activeLoadTask = Task {
             let fetchedEpisodes = await MGTVDataService.shared.fetchEpisodes(
                 clipId: show.clipId,
-                videoId: show.videoId
+                videoId: show.videoId,
+                page: 1,
+                size: 50
             )
+            guard !Task.isCancelled, self.playbackToken == token else { return }
+
             if !fetchedEpisodes.isEmpty {
                 self.episodes = fetchedEpisodes
+                self.hasMoreEpisodes = fetchedEpisodes.count >= 50
                 let target = fetchedEpisodes.first(where: { $0.videoId == show.videoId }) ?? fetchedEpisodes[0]
                 await self.playEpisode(target, startAt: resumeSeconds)
             } else {
@@ -107,37 +125,79 @@ public final class PlaybackSessionStore: ObservableObject {
                     isTrailer: false
                 )
                 self.episodes = [fallbackEp]
+                self.hasMoreEpisodes = false
                 await self.playEpisode(fallbackEp, startAt: resumeSeconds)
             }
         }
     }
 
+    public func loadMoreEpisodes() async {
+        guard !isLoadingMoreEpisodes, hasMoreEpisodes, let show = activeShow else { return }
+        isLoadingMoreEpisodes = true
+        defer { isLoadingMoreEpisodes = false }
+
+        let nextPage = episodesPage + 1
+        let more = await MGTVDataService.shared.fetchEpisodes(
+            clipId: show.clipId,
+            videoId: currentEpisode?.videoId ?? show.videoId,
+            page: nextPage,
+            size: 50
+        )
+        let existing = Set(episodes.map(\.videoId))
+        let uniqueNew = more.filter { !existing.contains($0.videoId) }
+        if !uniqueNew.isEmpty {
+            episodes.append(contentsOf: uniqueNew)
+            episodesPage = nextPage
+            hasMoreEpisodes = more.count >= 50
+        } else {
+            hasMoreEpisodes = false
+        }
+    }
+
     public func playEpisode(_ episode: MGTVEpisode, startAt seconds: Double = 0) async {
         fallbackWatchdogTask?.cancel()
+        let token = UUID()
+        playbackToken = token
+
         currentEpisode = episode
         isBuffering = true
         currentTime = seconds
         duration = 0
         danmakuItems = []
+        comments = []
 
         let resolved = await MGTVDataService.shared.resolvePlayback(
             clipId: episode.clipId,
             videoId: episode.videoId,
-            title: episode.title
+            title: episode.displayTitle
         )
+        guard !Task.isCancelled, self.playbackToken == token else { return }
         self.resolvedPlayback = resolved
 
-        // Load comments and initial danmaku slice concurrently.
+        // Load comments and initial danmaku slices (current + next minute) concurrently.
         Task {
-            self.comments = await MGTVDataService.shared.fetchComments(videoId: episode.videoId)
+            let loadedComments = await MGTVDataService.shared.fetchComments(videoId: episode.videoId)
+            guard self.playbackToken == token else { return }
+            self.comments = loadedComments
         }
         Task {
             let initialSlice = max(0, Int(seconds / 60))
-            self.danmakuItems = await MGTVDanmakuService.shared.loadSliceIfNeeded(
+            let items = await MGTVDanmakuService.shared.loadSliceIfNeeded(
                 videoId: episode.videoId,
                 clipId: episode.clipId,
                 minuteIndex: initialSlice
             )
+            guard self.playbackToken == token else { return }
+            self.danmakuItems = items
+            if Int(seconds) % 60 >= 35 {
+                let nextItems = await MGTVDanmakuService.shared.loadSliceIfNeeded(
+                    videoId: episode.videoId,
+                    clipId: episode.clipId,
+                    minuteIndex: initialSlice + 1
+                )
+                guard self.playbackToken == token else { return }
+                self.danmakuItems = nextItems
+            }
         }
 
         switch preferences.enginePreference {
@@ -297,6 +357,24 @@ public final class PlaybackSessionStore: ObservableObject {
         isPresentingPlayer = true
     }
 
+    public func handleScenePhaseChange(_ phase: ScenePhase) {
+        guard activeEngine == .nativeAVPlayer else { return }
+        switch phase {
+        case .background:
+            let pipActive = pipController?.isPictureInPictureActive ?? false
+            if !preferences.backgroundAudioEnabled && !pipActive && isPlaying {
+                avPlayer.pause()
+                isPlaying = false
+            }
+        case .active:
+            if isPlaying && avPlayer.rate == 0 {
+                avPlayer.playImmediately(atRate: Float(effectiveRate))
+            }
+        default:
+            break
+        }
+    }
+
     public func dismissPlayer(keepAudioInBackground: Bool = false) {
         if !keepAudioInBackground {
             pause()
@@ -355,6 +433,14 @@ public final class PlaybackSessionStore: ObservableObject {
         self.videoOutput = output
 
         avPlayer.replaceCurrentItem(with: item)
+        didPlayToEndCancellable = NotificationCenter.default
+            .publisher(for: .AVPlayerItemDidPlayToEndTime, object: item)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard let self, self.preferences.autoPlayNextEpisode else { return }
+                self.playNextEpisode()
+            }
+
         if seconds > 1 {
             avPlayer.seek(to: CMTime(seconds: seconds, preferredTimescale: 600))
         }
@@ -435,14 +521,28 @@ public final class PlaybackSessionStore: ObservableObject {
     private func prefetchDanmakuIfNeeded(at seconds: Double) {
         guard let ep = currentEpisode else { return }
         let minuteIdx = max(0, Int(seconds / 60))
+        let shouldPreloadNext = (Int(seconds) % 60) >= 40
+        let token = playbackToken
         Task {
             let items = await MGTVDanmakuService.shared.loadSliceIfNeeded(
                 videoId: ep.videoId,
                 clipId: ep.clipId,
                 minuteIndex: minuteIdx
             )
+            guard self.playbackToken == token else { return }
             if items.count != self.danmakuItems.count {
                 self.danmakuItems = items
+            }
+            if shouldPreloadNext {
+                let nextItems = await MGTVDanmakuService.shared.loadSliceIfNeeded(
+                    videoId: ep.videoId,
+                    clipId: ep.clipId,
+                    minuteIndex: minuteIdx + 1
+                )
+                guard self.playbackToken == token else { return }
+                if nextItems.count != self.danmakuItems.count {
+                    self.danmakuItems = nextItems
+                }
             }
         }
     }

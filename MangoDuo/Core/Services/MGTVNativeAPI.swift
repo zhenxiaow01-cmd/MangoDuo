@@ -219,6 +219,37 @@ public final class MGTVNativeAPI {
         }
     }
 
+    public func fetchAccountInfo() async -> MGTVUserAccount {
+        let cookie = await currentCookieHeader()
+        let hasTicket = cookie.contains("mgtv_ticket") || cookie.contains("HDCN")
+        if let data = try? await fetchData(urlString: "https://i.mgtv.com/user/info?platform=pcweb", includeCookies: true),
+           let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let u = root["data"] as? [String: Any] {
+            let uuid = (u["uuid"] as? String) ?? ""
+            let nick = (u["nickname"] as? String) ?? ""
+            if !uuid.isEmpty || !nick.isEmpty {
+                let isVIP = (u["isVip"] as? Bool) ?? ((u["isVip"] as? Int ?? 0) != 0) || ((u["vip"] as? Int ?? 0) != 0)
+                return MGTVUserAccount(
+                    isLoggedIn: true,
+                    nickname: nick.isEmpty ? "芒果会员" : nick,
+                    avatarURL: (u["avatar"] as? String) ?? "",
+                    isVIP: isVIP,
+                    vipLabel: isVIP ? "已同步芒果TV VIP 权益" : "已登录芒果TV账号"
+                )
+            }
+        }
+        if hasTicket {
+            return MGTVUserAccount(
+                isLoggedIn: true,
+                nickname: "已登录芒果账号",
+                avatarURL: "",
+                isVIP: false,
+                vipLabel: "已同步本地登录 Cookie"
+            )
+        }
+        return .guest
+    }
+
     private func resolveDispatchURL(_ dispatchURL: String) async -> String? {
         guard let data = try? await fetchData(urlString: dispatchURL, includeCookies: true),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
