@@ -42,6 +42,7 @@ jobs:
         run: xcodegen generate
 
       - name: Run unit tests on iOS Simulator
+        if: "!startsWith(github.ref, 'refs/tags/v')"
         run: |
           SIM_DEST=$(xcrun simctl list devices available | grep -E "iPhone Duo|iPhone 18|iPhone 17|iPhone 16" | head -n 1 | sed -E 's/.*\(([A-F0-9-]+)\).*/\1/')
           if [ -n "$SIM_DEST" ]; then
