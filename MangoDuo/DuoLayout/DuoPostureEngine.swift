@@ -33,7 +33,14 @@ public struct DuoHingeObserverModifier: ViewModifier {
     public func body(content: Content) -> some View {
         if #available(iOS 27.1, *) {
             content.onHingeChange(isEnabled: isEnabled) { _, newContext in
-                let hinge = newContext.hinge
+                guard let hinge = newContext.hinge else {
+                    Task { @MainActor in
+                        store.isPartiallyOpen = false
+                        store.hingeAngleDegrees = nil
+                        store.hingeStatusLabel = "未检测到折叠铰链"
+                    }
+                    return
+                }
                 let degrees = hinge.angle.degrees
                 let partial: Bool
                 let label: String
