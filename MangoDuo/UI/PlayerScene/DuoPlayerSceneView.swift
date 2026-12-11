@@ -86,6 +86,7 @@ public struct DuoPlayerSceneView: View {
                     isUsingNativePlayer: session.activeEngine == .nativeAVPlayer,
                     fallbackTime: session.currentTime,
                     isPlaying: session.isPlaying,
+                    playbackRate: session.playbackRate,
                     isEnabled: preferences.danmakuEnabled,
                     fontSize: preferences.danmakuFontSize,
                     opacity: preferences.danmakuOpacity,
@@ -356,6 +357,16 @@ public struct DuoPlayerSceneView: View {
                         }
                     }
                     .pickerStyle(.segmented)
+
+                    Button {
+                        Task { await session.refreshEpisodes() }
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(.primary)
+                            .padding(8)
+                            .background(.ultraThinMaterial, in: Circle())
+                    }
 
                     if let show = session.activeShow {
                         let favored = dataService.isFavorite(show)

@@ -102,7 +102,7 @@ public struct SettingsView: View {
                 }
 
                 Section("关于芒多 (MangoDuo)") {
-                    LabeledContent("版本", value: "0.2.1 (iOS 27.2 SDK)")
+                    LabeledContent("版本", value: "0.2.2 (iOS 27.2 SDK)")
                     Text("非官方开源第三方客户端，参考 DouDuo / GuoDuo 折叠屏适配理念。不存储内容、不绕过会员与版权保护，仅用于个人学习与 iPhone Duo 大屏体验优化。")
                         .font(.caption)
                         .foregroundStyle(.secondary)

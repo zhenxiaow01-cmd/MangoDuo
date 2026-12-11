@@ -244,6 +244,8 @@
 
     applyCleanPlayerCSS() {
       if (document.getElementById("__md_clean_css")) return;
+      // Keep CSS minimal so Mango TV's mobile H5 anti-adblock detector does NOT fire
+      // ("视频不能播放，请在浏览器设置中关闭广告过滤功能").
       const style = document.createElement("style");
       style.id = "__md_clean_css";
       style.textContent = `
@@ -251,22 +253,6 @@
           margin: 0 !important;
           padding: 0 !important;
           background: #000 !important;
-          overflow: hidden !important;
-        }
-        header, nav, footer, aside, .m-header, .m-footer, .m-sidebar, .m-comment,
-        .m-play-aside, .c-player-aside, .download-guide, .open-app-banner,
-        [class*="download"], [class*="banner"], [class*="popup"], [class*="recommend"] {
-          display: none !important;
-          visibility: hidden !important;
-        }
-        video {
-          position: fixed !important;
-          inset: 0 !important;
-          width: 100vw !important;
-          height: 100vh !important;
-          object-fit: contain !important;
-          background: #000 !important;
-          z-index: 2147483640 !important;
         }
       `;
       document.head.appendChild(style);

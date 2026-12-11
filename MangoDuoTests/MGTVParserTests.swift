@@ -115,26 +115,46 @@ final class MGTVParserTests: XCTestCase {
         XCTAssertEqual(resolved.preferredNativeStream?.url, "https://web-disp.titan.mgtv.com/atcl?pm2=def")
     }
 
-    func testEpisodeLabelDistinguishesVarietyQiAndDramaJi() {
-        let varietyLabel = MGTVResponseParser.resolveEpisodeLabel(
-            t1: "1",
-            t2: "第1期：再见朋友！出发前采",
-            t3: "后会友期 第1期：再见朋友！出发前采",
-            t4: "2026-10-22",
+    func testEpisodeLabelDistinguishesVarietyQiShangXiaAndTrailers() {
+        let ep9Top = MGTVResponseParser.resolveEpisodeLabel(
+            t1: "29",
+            t2: "第9期上：我们都想往前走",
+            t3: "后会友期 第9期上：我们都想往前走",
+            t4: "2026-12-10",
             intact: "1",
-            fallbackIndex: 1
+            fallbackIndex: 29
         )
-        XCTAssertEqual(varietyLabel, "第1期")
+        XCTAssertEqual(ep9Top, "第9期上")
 
-        let bonusLabel = MGTVResponseParser.resolveEpisodeLabel(
-            t1: "3",
-            t2: "加更版：厉娜怒怼许飞现场翻脸",
-            t3: "后会友期 加更版第1期：旧友分享旅行心愿",
-            t4: "2026-10-23",
+        let ep9Bottom = MGTVResponseParser.resolveEpisodeLabel(
+            t1: "30",
+            t2: "第9期下：最大的心结",
+            t3: "后会友期 第9期下：最大的心结",
+            t4: "2026-12-10",
             intact: "1",
-            fallbackIndex: 3
+            fallbackIndex: 30
         )
-        XCTAssertEqual(bonusLabel, "加更第1期")
+        XCTAssertEqual(ep9Bottom, "第9期下")
+
+        let previewBonus = MGTVResponseParser.resolveEpisodeLabel(
+            t1: "28",
+            t2: "抢鲜版：张萌劝马天宇上恋综",
+            t3: "后会友期 第7期抢鲜版",
+            t4: "2026-12-04",
+            intact: "1",
+            fallbackIndex: 28
+        )
+        XCTAssertEqual(previewBonus, "抢鲜第7期")
+
+        let shortTrailer = MGTVResponseParser.resolveEpisodeLabel(
+            t1: "",
+            t2: "青稚白小纯共同下厨",
+            t3: "",
+            t4: "2026-12-17",
+            intact: "3",
+            fallbackIndex: 31
+        )
+        XCTAssertEqual(shortTrailer, "下期预告")
 
         let dramaLabel = MGTVResponseParser.resolveEpisodeLabel(
             t1: "2",
@@ -145,16 +165,6 @@ final class MGTVParserTests: XCTestCase {
             fallbackIndex: 2
         )
         XCTAssertEqual(dramaLabel, "第2集")
-
-        let highlightLabel = MGTVResponseParser.resolveEpisodeLabel(
-            t1: "3",
-            t2: "九王怒斩粮官",
-            t3: "《天命·成凰》第3集看点：九王怒斩粮官",
-            t4: "第3集",
-            intact: "3",
-            fallbackIndex: 3
-        )
-        XCTAssertEqual(highlightLabel, "第3集·看点")
     }
 
     func testParsePlaybackFallsBackToMobileWebKitWhenEmpty() {

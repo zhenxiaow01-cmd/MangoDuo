@@ -122,7 +122,7 @@ public struct EpisodeGridPanel: View {
                 }
             }
 
-            if !episode.subTitle.isEmpty && episode.subTitle != episode.indexLabel && layoutStyle != .outerOneHanded {
+            if !episode.subTitle.isEmpty && episode.subTitle != episode.indexLabel {
                 Text(episode.subTitle)
                     .font(.caption2)
                     .foregroundStyle(.secondary)

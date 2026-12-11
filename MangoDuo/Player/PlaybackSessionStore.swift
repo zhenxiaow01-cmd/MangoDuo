@@ -4,6 +4,7 @@ import Combine
 import CoreImage
 import MediaPlayer
 import SwiftUI
+import UIKit
 import WebKit
 
 /// Root-owned playback session store ensuring folding, unfolding, and rotation
@@ -45,6 +46,7 @@ public final class PlaybackSessionStore: ObservableObject {
     private var playbackToken = UUID()
     private var episodesPage: Int = 1
     private var fallbackWatchdogTask: Task<Void, Never>?
+    private var fallbackStreamQueue: [MGTVStreamOption] = []
     private var ambientTimerTask: Task<Void, Never>?
     private var videoOutput: AVPlayerItemVideoOutput?
     private let ciContext = CIContext(options: [.useSoftwareRenderer: false])
@@ -99,18 +101,17 @@ public final class PlaybackSessionStore: ObservableObject {
         currentTime = resumeSeconds
 
         activeLoadTask = Task {
-            let fetchedEpisodes = await MGTVDataService.shared.fetchEpisodes(
+            let pageResult = await MGTVDataService.shared.fetchEpisodesPage(
                 clipId: show.clipId,
                 videoId: show.videoId,
-                page: 1,
-                size: 50
+                page: 1
             )
             guard !Task.isCancelled, self.playbackToken == token else { return }
 
-            if !fetchedEpisodes.isEmpty {
-                self.episodes = fetchedEpisodes
-                self.hasMoreEpisodes = fetchedEpisodes.count >= 50
-                let target = fetchedEpisodes.first(where: { $0.videoId == show.videoId }) ?? fetchedEpisodes[0]
+            if !pageResult.episodes.isEmpty {
+                self.episodes = pageResult.episodes
+                self.hasMoreEpisodes = pageResult.hasMore
+                let target = pageResult.episodes.first(where: { $0.videoId == show.videoId }) ?? pageResult.episodes[0]
                 await self.playEpisode(target, startAt: resumeSeconds)
             } else {
                 let fallbackEp = MGTVEpisode(
@@ -131,24 +132,38 @@ public final class PlaybackSessionStore: ObservableObject {
         }
     }
 
+    public func refreshEpisodes() async {
+        guard let show = activeShow else { return }
+        let pageResult = await MGTVDataService.shared.fetchEpisodesPage(
+            clipId: show.clipId,
+            videoId: currentEpisode?.videoId ?? show.videoId,
+            page: 1
+        )
+        if !pageResult.episodes.isEmpty {
+            episodes = pageResult.episodes
+            episodesPage = 1
+            hasMoreEpisodes = pageResult.hasMore
+            showToast("已刷新最新分集（共 \(episodes.count) 期/集）")
+        }
+    }
+
     public func loadMoreEpisodes() async {
         guard !isLoadingMoreEpisodes, hasMoreEpisodes, let show = activeShow else { return }
         isLoadingMoreEpisodes = true
         defer { isLoadingMoreEpisodes = false }
 
         let nextPage = episodesPage + 1
-        let more = await MGTVDataService.shared.fetchEpisodes(
+        let pageResult = await MGTVDataService.shared.fetchEpisodesPage(
             clipId: show.clipId,
             videoId: currentEpisode?.videoId ?? show.videoId,
-            page: nextPage,
-            size: 50
+            page: nextPage
         )
         let existing = Set(episodes.map(\.videoId))
-        let uniqueNew = more.filter { !existing.contains($0.videoId) }
+        let uniqueNew = pageResult.episodes.filter { !existing.contains($0.videoId) }
         if !uniqueNew.isEmpty {
             episodes.append(contentsOf: uniqueNew)
             episodesPage = nextPage
-            hasMoreEpisodes = more.count >= 50
+            hasMoreEpisodes = pageResult.hasMore
         } else {
             hasMoreEpisodes = false
         }
@@ -202,16 +217,26 @@ public final class PlaybackSessionStore: ObservableObject {
 
         switch preferences.enginePreference {
         case .webKitCompatible:
+            fallbackStreamQueue = []
             activateWebKitFallback(urlString: resolved.webPageURL, startAt: seconds)
         case .nativePreferred, .auto:
-            let chosen = selectPreferredStream(from: resolved)
-            if !resolved.requiresWebKitFallback, let stream = chosen {
-                startNativeAVPlayer(stream: stream, headers: resolved.headers, startAt: seconds, allowFallback: preferences.enginePreference == .auto, webURL: resolved.webPageURL)
+            let ordered = orderedNativeStreams(from: resolved)
+            if let first = ordered.first {
+                fallbackStreamQueue = Array(ordered.dropFirst())
+                startNativeAVPlayer(
+                    stream: first,
+                    headers: resolved.headers,
+                    startAt: seconds,
+                    allowFallback: preferences.enginePreference == .auto,
+                    webURL: resolved.webPageURL
+                )
             } else {
+                fallbackStreamQueue = []
                 activateWebKitFallback(urlString: resolved.webPageURL, startAt: seconds)
             }
         }
 
+        syncIdleTimer()
         updateNowPlayingMetadata()
     }
 
@@ -232,14 +257,18 @@ public final class PlaybackSessionStore: ObservableObject {
         showToast("已切换并记住清晰度：\(stream.qualityName)")
     }
 
-    private func selectPreferredStream(from resolved: MGTVResolvedPlayback) -> MGTVStreamOption? {
+    private func orderedNativeStreams(from resolved: MGTVResolvedPlayback) -> [MGTVStreamOption] {
         let unlocked = resolved.streams.filter { !$0.isDRM && !$0.isVIPLocked && !$0.url.isEmpty }
-        guard !unlocked.isEmpty else { return nil }
+        guard !unlocked.isEmpty else { return [] }
         let pref = preferences.preferredQualityName
-        if pref != "自动最高", let exact = unlocked.first(where: { $0.qualityName == pref || $0.qualityName.contains(pref) }) {
-            return exact
+        if pref != "自动最高", let idx = unlocked.firstIndex(where: { $0.qualityName == pref || $0.qualityName.contains(pref) }) {
+            var reordered = [unlocked[idx]]
+            for (i, item) in unlocked.enumerated() where i != idx {
+                reordered.append(item)
+            }
+            return reordered
         }
-        return unlocked.first
+        return unlocked
     }
 
     public func toggleEngineManually() {
@@ -273,6 +302,7 @@ public final class PlaybackSessionStore: ObservableObject {
             webPlayerController.play()
             webPlayerController.setRate(effectiveRate)
         }
+        syncIdleTimer()
         updateNowPlayingMetadata()
     }
 
@@ -284,6 +314,7 @@ public final class PlaybackSessionStore: ObservableObject {
         case .webKitFallback:
             webPlayerController.pause()
         }
+        syncIdleTimer()
         updateNowPlayingMetadata()
     }
 
@@ -350,24 +381,28 @@ public final class PlaybackSessionStore: ObservableObject {
         isPresentingPlayer = false
         isMinimizedMiniPlayer = true
         isCleanScreen = false
+        syncIdleTimer()
     }
 
     public func expandFromMiniPlayer() {
         isMinimizedMiniPlayer = false
         isPresentingPlayer = true
+        syncIdleTimer()
     }
 
     public func handleScenePhaseChange(_ phase: ScenePhase) {
-        guard activeEngine == .nativeAVPlayer else { return }
         switch phase {
         case .background:
+            UIApplication.shared.isIdleTimerDisabled = false
+            guard activeEngine == .nativeAVPlayer else { return }
             let pipActive = pipController?.isPictureInPictureActive ?? false
             if !preferences.backgroundAudioEnabled && !pipActive && isPlaying {
                 avPlayer.pause()
                 isPlaying = false
             }
         case .active:
-            if isPlaying && avPlayer.rate == 0 {
+            syncIdleTimer()
+            if activeEngine == .nativeAVPlayer && isPlaying && avPlayer.rate == 0 {
                 avPlayer.playImmediately(atRate: Float(effectiveRate))
             }
         default:
@@ -382,6 +417,12 @@ public final class PlaybackSessionStore: ObservableObject {
         isPresentingPlayer = false
         isMinimizedMiniPlayer = false
         isCleanScreen = false
+        syncIdleTimer()
+    }
+
+    /// Prevents screen dimming & auto-lock while video is actively playing in full player view.
+    private func syncIdleTimer() {
+        UIApplication.shared.isIdleTimerDisabled = (isPlaying && isPresentingPlayer)
     }
 
     public func showToast(_ text: String) {
@@ -424,7 +465,10 @@ public final class PlaybackSessionStore: ObservableObject {
         activeEngine = .nativeAVPlayer
         selectedStream = stream
 
-        let asset = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
+        let asset = AVURLAsset(url: url, options: [
+            "AVURLAssetHTTPHeaderFieldsKey": headers,
+            AVURLAssetAllowsCellularAccessKey: true
+        ])
         let item = AVPlayerItem(asset: asset)
         let output = AVPlayerItemVideoOutput(pixelBufferAttributes: [
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
@@ -446,6 +490,7 @@ public final class PlaybackSessionStore: ObservableObject {
         }
         avPlayer.playImmediately(atRate: Float(effectiveRate))
         isPlaying = true
+        syncIdleTimer()
 
         itemStatusCancellable = item.publisher(for: \.status)
             .receive(on: DispatchQueue.main)
@@ -460,8 +505,7 @@ public final class PlaybackSessionStore: ObservableObject {
                     self.startAmbientSampler()
                 case .failed:
                     if allowFallback {
-                        self.activateWebKitFallback(urlString: webURL, startAt: self.currentTime)
-                        self.showToast("已自动切换 WebKit 兼容引擎播放")
+                        self.tryNextNativeStreamOrWebKit(headers: headers, webURL: webURL, reason: "流加载失败")
                     }
                 default:
                     break
@@ -471,14 +515,33 @@ public final class PlaybackSessionStore: ObservableObject {
         if allowFallback {
             fallbackWatchdogTask?.cancel()
             fallbackWatchdogTask = Task { @MainActor [weak self] in
-                try? await Task.sleep(nanoseconds: 3_500_000_000)
+                // Allow 8.5s for high-bitrate VIP 1080P HLS streams before cascading down.
+                try? await Task.sleep(nanoseconds: 8_500_000_000)
                 guard let self, !Task.isCancelled else { return }
                 if self.activeEngine == .nativeAVPlayer,
                    self.avPlayer.currentItem?.status != .readyToPlay {
-                    self.activateWebKitFallback(urlString: webURL, startAt: self.currentTime)
-                    self.showToast("起播超时，已自动切换 WebKit 兼容引擎")
+                    self.tryNextNativeStreamOrWebKit(headers: headers, webURL: webURL, reason: "起播超时")
                 }
             }
+        }
+    }
+
+    /// Cascades through lower unlocked native HLS tiers (e.g. 蓝光 -> 超清 -> 高清 -> 标清)
+    /// inside AVPlayer before ever touching WebKit fallback!
+    private func tryNextNativeStreamOrWebKit(headers: [String: String], webURL: String, reason: String) {
+        if !fallbackStreamQueue.isEmpty {
+            let nextStream = fallbackStreamQueue.removeFirst()
+            showToast("\(selectedStream?.qualityName ?? "当前画质")\(reason)，自动切至\(nextStream.qualityName)")
+            startNativeAVPlayer(
+                stream: nextStream,
+                headers: headers,
+                startAt: currentTime,
+                allowFallback: true,
+                webURL: webURL
+            )
+        } else {
+            activateWebKitFallback(urlString: webURL, startAt: currentTime)
+            showToast("\(reason)，已切至兼容模式")
         }
     }
 

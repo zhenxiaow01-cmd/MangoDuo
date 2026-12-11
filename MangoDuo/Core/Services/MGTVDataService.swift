@@ -74,7 +74,15 @@ public final class MGTVDataService: ObservableObject {
         }
     }
 
-    public func fetchEpisodes(clipId: String, videoId: String, page: Int = 1, size: Int = 50) async -> [MGTVEpisode] {
+    public func fetchEpisodesPage(clipId: String, videoId: String, page: Int = 1) async -> MGTVEpisodePage {
+        do {
+            return try await api.fetchEpisodesPage(clipId: clipId, videoId: videoId, page: page)
+        } catch {
+            return MGTVEpisodePage(episodes: [], hasMore: false)
+        }
+    }
+
+    public func fetchEpisodes(clipId: String, videoId: String, page: Int = 1, size: Int = 30) async -> [MGTVEpisode] {
         do {
             return try await api.fetchEpisodes(clipId: clipId, videoId: videoId, page: page, size: size)
         } catch {

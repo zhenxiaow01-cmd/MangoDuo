@@ -88,6 +88,16 @@ public struct MGTVEpisode: Identifiable, Hashable, Codable, Sendable {
     }
 }
 
+public struct MGTVEpisodePage: Equatable, Sendable {
+    public let episodes: [MGTVEpisode]
+    public let hasMore: Bool
+
+    public init(episodes: [MGTVEpisode], hasMore: Bool) {
+        self.episodes = episodes
+        self.hasMore = hasMore
+    }
+}
+
 public struct MGTVStreamOption: Identifiable, Hashable, Codable, Sendable {
     public var id: String { "\(definitionCode)-\(qualityName)-\(url)" }
     public let qualityName: String
@@ -312,14 +322,17 @@ public enum MGTVResponseParser {
         return results
     }
 
-    public static func parseEpisodes(from jsonData: Data, clipId fallbackClipId: String) -> [MGTVEpisode] {
+    public static func parseEpisodesPage(from jsonData: Data, clipId fallbackClipId: String) -> MGTVEpisodePage {
         guard let root = try? JSONSerialization.jsonObject(with: jsonData) as? [String: Any] else {
-            return []
+            return MGTVEpisodePage(episodes: [], hasMore: false)
         }
         let dataDict = (root["data"] as? [String: Any]) ?? root
         let list = (dataDict["list"] as? [[String: Any]]) ?? (dataDict["items"] as? [[String: Any]]) ?? []
+        let currentPage = Int(doubleValue(dataDict["current_page"]))
+        let totalPage = Int(doubleValue(dataDict["total_page"]))
+        let hasMore = (totalPage > 0 && currentPage > 0) ? (currentPage < totalPage) : (list.count >= 30)
 
-        return list.enumerated().compactMap { idx, dict in
+        let episodes: [MGTVEpisode] = list.enumerated().compactMap { idx, dict in
             let videoId = stringValue(dict["video_id"] ?? dict["videoId"] ?? dict["vid"])
             guard !videoId.isEmpty else { return nil }
             let clipId = stringValue(dict["clip_id"] ?? dict["clipId"]).isEmpty
@@ -335,21 +348,40 @@ public enum MGTVResponseParser {
             let intact = stringValue(dict["isIntact"])
             let isTrailer = intact == "2" || intact == "3" || t1.contains("预告") || t2.contains("预告") || t1.contains("花絮") || t3.contains("看点")
 
-            let indexLabel = resolveEpisodeLabel(t1: t1, t2: t2, t3: t3, t4: t4, intact: intact, fallbackIndex: idx + 1)
-            let title = t2.isEmpty ? indexLabel : t2
+            // Note: `variety/showlist` puts full title in `t1` and date (YYYY-MM-DD) in `t2`.
+            let isShowlistShape = firstRegexMatch(#"^\d{4}-\d{2}-\d{2}"#, in: t2) != nil && t4.isEmpty
+            let effectiveT1 = isShowlistShape ? "" : t1
+            let effectiveT2 = isShowlistShape ? t1 : t2
+            let effectiveT4 = isShowlistShape ? t2 : t4
+
+            let indexLabel = resolveEpisodeLabel(
+                t1: effectiveT1,
+                t2: effectiveT2,
+                t3: t3,
+                t4: effectiveT4,
+                intact: intact,
+                fallbackIndex: idx + 1
+            )
+            let cleanSub = stripLeadingLabelPrefix(effectiveT2)
+            let title = effectiveT2.isEmpty ? indexLabel : effectiveT2
 
             return MGTVEpisode(
                 videoId: videoId,
                 clipId: clipId,
                 indexLabel: indexLabel,
                 title: title,
-                subTitle: t2,
+                subTitle: cleanSub,
                 durationText: duration,
                 coverURL: cover,
                 isVIP: isVIP,
                 isTrailer: isTrailer
             )
         }
+        return MGTVEpisodePage(episodes: episodes, hasMore: hasMore)
+    }
+
+    public static func parseEpisodes(from jsonData: Data, clipId fallbackClipId: String) -> [MGTVEpisode] {
+        parseEpisodesPage(from: jsonData, clipId: fallbackClipId).episodes
     }
 
     public static func parseComments(from jsonData: Data) -> [MGTVComment] {
@@ -505,8 +537,8 @@ public enum MGTVResponseParser {
         ]
     }
 
-    /// Produces clean human-readable labels ("第1集", "第1期", "加更第1期", "先导片", "看点")
-    /// instead of bare numbers "1, 2, 3".
+    /// Produces accurate human-readable labels ("第9期上", "第9期下", "第2集", "加更版", "抢鲜版", "下期预告")
+    /// instead of bare numbers or duplicate truncated labels.
     public static func resolveEpisodeLabel(
         t1: String,
         t2: String,
@@ -523,33 +555,56 @@ public enum MGTVResponseParser {
             return t4
         }
 
-        // 2. Special variety labels (加更版 / 先导片 / 纯享版 / 超前企划 / 衍生).
-        for special in ["加更版", "加更", "先导片", "先导", "纯享版", "超前企划", "会员版", "彩蛋"] {
-            if t2.hasPrefix(special) || t1.contains(special) {
-                if let matched = firstRegexMatch(#"第\d+[期集]"#, in: t3) {
-                    return "\(special.replacingOccurrences(of: "版", with: ""))\(matched)"
+        // 2. Explicit "第X期上/下" or "第X集" directly at the start of t2 (highest accuracy for Mango variety!).
+        if let matched = firstRegexMatch(#"第\d+[期集](?:[上中下])?"#, in: t2) {
+            return matched
+        }
+
+        // 3. Special variety editions (加更版 / 抢鲜版 / 抢先看 / 先导片 / 纯享版 / 超前企划 / 会员版 / 彩蛋 / 预告).
+        for special in ["抢鲜版", "抢先看", "加更版", "加更", "先导片", "先导", "纯享版", "超前企划", "会员版", "彩蛋", "下期预告", "预告"] {
+            if t2.contains(special) || t1.contains(special) {
+                let shortTag = special.replacingOccurrences(of: "版", with: "")
+                if let matched = firstRegexMatch(#"第\d+[期集](?:[上中下])?"#, in: t3) {
+                    return "\(shortTag)\(matched)"
                 }
                 return special
             }
         }
 
-        // 3. Extract explicit "第X期" or "第X集" from t2 or t3 (e.g. "第1期：再见朋友！").
-        if let matched = firstRegexMatch(#"第\d+[期集]"#, in: t2) ?? firstRegexMatch(#"第\d+[期集]"#, in: t3) {
+        // 4. Short preview/highlight clips (intact == "2" or "3") should NEVER become fake "第30期"!
+        if intact == "2" || intact == "3" {
+            if let matched = firstRegexMatch(#"第\d+[期集](?:[上中下])?"#, in: t3) {
+                return "\(matched)·预告"
+            }
+            return "下期预告"
+        }
+
+        // 5. Fallback extract from t3 (preserving 上/中/下).
+        if let matched = firstRegexMatch(#"第\d+[期集](?:[上中下])?"#, in: t3) {
             return matched
         }
 
-        // 4. If t1 already contains Chinese unit (集/期/话/番外/正片), keep it directly.
+        // 6. If t1 already contains Chinese unit (集/期/话/番外/正片), keep it directly.
         if !t1.isEmpty && (t1.contains("集") || t1.contains("期") || t1.contains("话") || t1.contains("正片") || t1.contains("预告")) {
             return t1
         }
 
-        // 5. Numeric t1: if t4 looks like a broadcast date (YYYY-MM-DD), it's a variety show ("第X期"); otherwise "第X集".
+        // 7. Numeric t1 fallback: use YYYY-MM-DD in t4 to distinguish variety ("期") vs drama ("集").
         let num = t1.isEmpty ? "\(fallbackIndex)" : t1
         let isDateFormat = firstRegexMatch(#"^\d{4}-\d{2}-\d{2}"#, in: t4) != nil
         if isDateFormat {
             return "第\(num)期"
         }
         return "第\(num)集"
+    }
+
+    private static func stripLeadingLabelPrefix(_ raw: String) -> String {
+        guard !raw.isEmpty else { return "" }
+        if let colonRange = raw.range(of: "：") ?? raw.range(of: ":") {
+            let after = String(raw[colonRange.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !after.isEmpty { return after }
+        }
+        return raw
     }
 
     private static func firstRegexMatch(_ pattern: String, in text: String) -> String? {

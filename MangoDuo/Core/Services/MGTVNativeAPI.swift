@@ -36,7 +36,8 @@ public final class MGTVNativeAPI {
         guard let url = URL(string: urlString) else {
             throw URLError(.badURL)
         }
-        var request = URLRequest(url: url)
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 12)
+        request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
         request.setValue("https://www.mgtv.com/", forHTTPHeaderField: "Referer")
         request.setValue("https://www.mgtv.com", forHTTPHeaderField: "Origin")
         request.setValue(
@@ -128,13 +129,40 @@ public final class MGTVNativeAPI {
         return enriched
     }
 
-    public func fetchEpisodes(clipId: String, videoId: String, page: Int = 1, size: Int = 50) async throws -> [MGTVEpisode] {
-        var parts = ["version=5.5.35", "page=\(page)", "size=\(size)", "platform=4"]
+    /// Fetches episodes with accurate pagination (`size=30` matching Mango TV's server cap)
+    /// and merges the latest month from `variety/showlist` on page 1 so newly published episodes
+    /// appear immediately with zero cache lag.
+    public func fetchEpisodesPage(clipId: String, videoId: String, page: Int = 1) async throws -> MGTVEpisodePage {
+        var parts = ["version=5.5.35", "page=\(page)", "size=30", "platform=4", "_support=10000000"]
         if !videoId.isEmpty { parts.append("video_id=\(videoId)") }
         if !clipId.isEmpty { parts.append("collection_id=\(clipId)") }
         let url = "https://pcweb.api.mgtv.com/episode/list?" + parts.joined(separator: "&")
         let data = try await fetchData(urlString: url, includeCookies: true)
-        return MGTVResponseParser.parseEpisodes(from: data, clipId: clipId)
+        let primaryPage = MGTVResponseParser.parseEpisodesPage(from: data, clipId: clipId)
+
+        guard page == 1, !clipId.isEmpty else {
+            return primaryPage
+        }
+
+        // Merge freshest items from Mango TV's monthly `variety/showlist` endpoint so newly aired
+        // episodes / bonus clips appear immediately even if `episode/list` lags behind.
+        var merged = primaryPage.episodes
+        var existingIds = Set(merged.map(\.videoId))
+
+        let showlistURL = "https://pcweb.api.mgtv.com/variety/showlist?collection_id=\(clipId)&page=1&size=50&_support=10000000"
+        if let showData = try? await fetchData(urlString: showlistURL, includeCookies: true) {
+            let latestMonthEps = MGTVResponseParser.parseEpisodesPage(from: showData, clipId: clipId).episodes
+            // `variety/showlist` is newest-first; reverse so newly appended items stay chronological.
+            for ep in latestMonthEps.reversed() where !existingIds.contains(ep.videoId) {
+                existingIds.insert(ep.videoId)
+                merged.append(ep)
+            }
+        }
+        return MGTVEpisodePage(episodes: merged, hasMore: primaryPage.hasMore)
+    }
+
+    public func fetchEpisodes(clipId: String, videoId: String, page: Int = 1, size: Int = 30) async throws -> [MGTVEpisode] {
+        try await fetchEpisodesPage(clipId: clipId, videoId: videoId, page: page).episodes
     }
 
     public func fetchComments(videoId: String, page: Int = 1) async throws -> [MGTVComment] {
