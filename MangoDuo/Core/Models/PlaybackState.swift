@@ -73,6 +73,8 @@ public final class PlayerUserPreferences: ObservableObject {
         static let defaultPlaybackRate = "md.defaultRate"
         static let preferredQuality = "md.preferredQuality"
         static let autoPlayNext = "md.autoPlayNext"
+        static let skipIntroSeconds = "md.skipIntroSeconds"
+        static let skipOutroSeconds = "md.skipOutroSeconds"
     }
 
     @Published public var enginePreference: PlaybackEnginePreference {
@@ -114,6 +116,12 @@ public final class PlayerUserPreferences: ObservableObject {
     @Published public var autoPlayNextEpisode: Bool {
         didSet { UserDefaults.standard.set(autoPlayNextEpisode, forKey: Keys.autoPlayNext) }
     }
+    @Published public var skipIntroSeconds: Double {
+        didSet { UserDefaults.standard.set(skipIntroSeconds, forKey: Keys.skipIntroSeconds) }
+    }
+    @Published public var skipOutroSeconds: Double {
+        didSet { UserDefaults.standard.set(skipOutroSeconds, forKey: Keys.skipOutroSeconds) }
+    }
 
     public init() {
         let ud = UserDefaults.standard
@@ -130,5 +138,7 @@ public final class PlayerUserPreferences: ObservableObject {
         self.defaultPlaybackRate = ud.object(forKey: Keys.defaultPlaybackRate) as? Double ?? 1.0
         self.preferredQualityName = ud.string(forKey: Keys.preferredQuality) ?? "自动最高"
         self.autoPlayNextEpisode = ud.object(forKey: Keys.autoPlayNext) as? Bool ?? true
+        self.skipIntroSeconds = ud.object(forKey: Keys.skipIntroSeconds) as? Double ?? 0
+        self.skipOutroSeconds = ud.object(forKey: Keys.skipOutroSeconds) as? Double ?? 0
     }
 }

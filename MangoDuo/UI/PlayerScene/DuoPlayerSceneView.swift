@@ -14,8 +14,11 @@ public struct DuoPlayerSceneView: View {
 
     @State private var showControls: Bool = true
     @State private var isFullScreenExpanded: Bool = false
+    @State private var isGestureLocked: Bool = false
+    @State private var showUnlockHint: Bool = false
     @State private var selectedPanelTab: SidePanelTab = .episodes
     @State private var autoHideTask: Task<Void, Never>? = nil
+    @State private var unlockHintTask: Task<Void, Never>? = nil
     @State private var isDraggingSlider: Bool = false
     @State private var sliderPreviewTime: Double = 0
 
@@ -53,6 +56,20 @@ public struct DuoPlayerSceneView: View {
             guard !Task.isCancelled, session.isPlaying else { return }
             withAnimation(.easeInOut(duration: 0.25)) {
                 showControls = false
+            }
+        }
+    }
+
+    private func revealUnlockHintBriefly() {
+        unlockHintTask?.cancel()
+        withAnimation(.easeInOut(duration: 0.18)) {
+            showUnlockHint = true
+        }
+        unlockHintTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 2_600_000_000)
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeInOut(duration: 0.22)) {
+                showUnlockHint = false
             }
         }
     }
@@ -98,11 +115,42 @@ public struct DuoPlayerSceneView: View {
                 PlayerGestureOverlay(
                     session: session,
                     preferences: preferences,
-                    showControls: $showControls
+                    showControls: $showControls,
+                    isLocked: isGestureLocked,
+                    onTapWhileLocked: {
+                        revealUnlockHintBriefly()
+                    }
                 )
             }
 
-            if session.isCleanScreen {
+            // Locked screen anti-mistouch pill (double-tap to unlock)
+            if isGestureLocked {
+                if showUnlockHint {
+                    VStack {
+                        Spacer()
+                        HStack {
+                            Label("已锁定防误触 · 双击解锁", systemImage: "lock.fill")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 9)
+                                .background(.ultraThinMaterial, in: Capsule())
+                                .overlay(Capsule().strokeBorder(.orange.opacity(0.6), lineWidth: 1))
+                                .onTapGesture(count: 2) {
+                                    withAnimation(.easeInOut(duration: 0.2)) {
+                                        isGestureLocked = false
+                                        showControls = true
+                                    }
+                                    session.showToast("已解除屏幕锁定")
+                                }
+                            Spacer()
+                        }
+                        .padding(.leading, 18)
+                        Spacer()
+                    }
+                    .transition(.opacity)
+                }
+            } else if session.isCleanScreen {
                 VStack {
                     HStack {
                         Spacer()
@@ -123,6 +171,92 @@ public struct DuoPlayerSceneView: View {
                 }
             } else if showControls || session.activeEngine == .webKitFallback {
                 playerChromeOverlay
+            }
+
+            // Netflix-style "跳过片头" floating glass pill
+            if !isGestureLocked && !session.isCleanScreen && session.showSkipIntroPill && session.activeEngine == .nativeAVPlayer {
+                VStack {
+                    Spacer()
+                    HStack {
+                        Spacer()
+                        Button {
+                            session.skipIntroNow()
+                        } label: {
+                            HStack(spacing: 6) {
+                                Text("跳过片头")
+                                Image(systemName: "forward.end.fill")
+                            }
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(.black)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 9)
+                            .background(.white.opacity(0.95), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .shadow(color: .black.opacity(0.45), radius: 8, x: 0, y: 3)
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.trailing, (isFullScreenExpanded && layout.posture == .innerLandscapeSplit) ? 80 : 18)
+                        .padding(.bottom, showControls && !layout.posture.isHalfFolded ? 84 : 24)
+                    }
+                }
+                .transition(.move(edge: .trailing).combined(with: .opacity))
+            }
+
+            // Netflix-style "下一集即将播放" countdown card
+            if !isGestureLocked,
+               let countdown = session.nextEpisodeCountdown,
+               let nextEp = session.nextPlayableEpisode {
+                VStack {
+                    Spacer()
+                    HStack {
+                        Spacer()
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("即将播放下一集")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.white.opacity(0.75))
+                            Text("\(nextEp.indexLabel) \(nextEp.subTitle)")
+                                .font(.subheadline.weight(.bold))
+                                .foregroundStyle(.white)
+                                .lineLimit(2)
+
+                            HStack(spacing: 10) {
+                                Button {
+                                    session.playNextEpisode()
+                                } label: {
+                                    Label("立即播放 (\(countdown)s)", systemImage: "play.fill")
+                                        .font(.caption.weight(.bold))
+                                        .foregroundStyle(.black)
+                                        .padding(.horizontal, 14)
+                                        .padding(.vertical, 8)
+                                        .background(.white, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                }
+                                .buttonStyle(.plain)
+
+                                Button {
+                                    session.cancelNextEpisodeCountdown()
+                                } label: {
+                                    Text("取消")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 8)
+                                        .background(.white.opacity(0.18), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(14)
+                        .frame(maxWidth: 270, alignment: .leading)
+                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .strokeBorder(.white.opacity(0.22), lineWidth: 0.9)
+                        )
+                        .shadow(color: .black.opacity(0.5), radius: 14, x: 0, y: 6)
+                        .padding(.trailing, (isFullScreenExpanded && layout.posture == .innerLandscapeSplit) ? 80 : 18)
+                        .padding(.bottom, showControls && !layout.posture.isHalfFolded ? 84 : 24)
+                    }
+                }
+                .transition(.move(edge: .bottom).combined(with: .opacity))
             }
 
             if session.isBuffering {
@@ -193,6 +327,16 @@ public struct DuoPlayerSceneView: View {
                     } label: {
                         glassIconButton("pip.enter")
                     }
+                }
+
+                Button {
+                    withAnimation {
+                        isGestureLocked = true
+                        showControls = false
+                    }
+                    revealUnlockHintBriefly()
+                } label: {
+                    glassIconButton("lock.open")
                 }
 
                 Button {
@@ -469,6 +613,46 @@ public struct DuoPlayerSceneView: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
+                }
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("自动跳过片头片尾（连播追剧）")
+                        .font(.headline)
+
+                    HStack {
+                        Text("跳过片头")
+                            .font(.subheadline)
+                        Spacer()
+                        Picker("", selection: $preferences.skipIntroSeconds) {
+                            Text("关闭").tag(0.0)
+                            Text("30秒").tag(30.0)
+                            Text("60秒").tag(60.0)
+                            Text("90秒").tag(90.0)
+                            Text("120秒").tag(120.0)
+                            Text("150秒").tag(150.0)
+                        }
+                        .pickerStyle(.menu)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 10))
+
+                    HStack {
+                        Text("跳过片尾")
+                            .font(.subheadline)
+                        Spacer()
+                        Picker("", selection: $preferences.skipOutroSeconds) {
+                            Text("关闭").tag(0.0)
+                            Text("30秒").tag(30.0)
+                            Text("60秒").tag(60.0)
+                            Text("90秒").tag(90.0)
+                            Text("120秒").tag(120.0)
+                        }
+                        .pickerStyle(.menu)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 10))
                 }
 
                 VStack(alignment: .leading, spacing: 8) {

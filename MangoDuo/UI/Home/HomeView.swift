@@ -1,13 +1,16 @@
 import SwiftUI
 
-/// GuoDuo / Apple TV+ inspired adaptive home view tailored for both iPhone Duo's
+/// GuoDuo / Netflix inspired adaptive home view tailored for iPhone Duo's
 /// 7.6" unfolded inner display and one-handed folded outer display.
+/// Includes real-time Hot/Latest/TopRated sorting, Netflix-style Top 10 numbered shelf,
+/// and Netflix-style "Play Something" (随便看看) random launcher.
 public struct HomeView: View {
     public let layout: DuoResolvedLayout
     @ObservedObject var dataService: MGTVDataService
     @ObservedObject var playbackSession: PlaybackSessionStore
 
     @State private var selectedChannel: MGTVChannel = MGTVChannel.defaults[0]
+    @State private var selectedSort: MGTVFeedSort = .hot
     @State private var currentPage: Int = 1
 
     private var trailingInset: CGFloat {
@@ -22,10 +25,13 @@ public struct HomeView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: isOuterCompact ? 14 : 20) {
-                    channelBar
-                        .padding(.top, max(layout.topOcclusionInset > 0 ? 4 : 0, 0))
+                    VStack(alignment: .leading, spacing: 8) {
+                        channelBar
+                        sortBar
+                    }
+                    .padding(.top, max(layout.topOcclusionInset > 0 ? 4 : 0, 0))
 
-                    let shows = dataService.channelFeeds[selectedChannel.id] ?? []
+                    let shows = dataService.shows(for: selectedChannel.id, sort: selectedSort)
 
                     if let hero = shows.first {
                         heroBanner(show: hero)
@@ -37,9 +43,14 @@ public struct HomeView: View {
                         continueWatchingStrip
                     }
 
+                    // Netflix-style "今日热播 Top 10" giant outlined numeral shelf on Hot sort
+                    if selectedSort == .hot && shows.count >= 5 {
+                        topTenShelf(shows: Array(shows.prefix(10)))
+                    }
+
                     VStack(alignment: .leading, spacing: 12) {
                         HStack {
-                            Text("\(selectedChannel.title)热播")
+                            Text("\(selectedChannel.title) · \(selectedSort.title)")
                                 .font(isOuterCompact ? .headline.weight(.bold) : .title3.weight(.bold))
                             Spacer()
                             if dataService.isLoadingChannel {
@@ -74,7 +85,7 @@ public struct HomeView: View {
                         Button {
                             currentPage += 1
                             Task {
-                                await dataService.loadChannel(selectedChannel.id, page: currentPage)
+                                await dataService.loadChannel(selectedChannel.id, sort: selectedSort, page: currentPage)
                             }
                         } label: {
                             HStack(spacing: 6) {
@@ -100,12 +111,25 @@ public struct HomeView: View {
             }
             .refreshable {
                 currentPage = 1
-                await dataService.loadChannel(selectedChannel.id, page: 1, forceRefresh: true)
+                await dataService.loadChannel(selectedChannel.id, sort: selectedSort, page: 1, forceRefresh: true)
             }
             .navigationTitle(isOuterCompact ? "芒多" : "芒多 · \(layout.posture.displayName)")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        let pool = dataService.shows(for: selectedChannel.id, sort: selectedSort)
+                        if let pick = pool.randomElement() {
+                            playbackSession.openShow(pick)
+                        }
+                    } label: {
+                        Label("随便看看", systemImage: "shuffle")
+                            .font(.caption.weight(.semibold))
+                    }
+                }
+            }
             .task {
-                await dataService.loadChannel(selectedChannel.id, page: 1)
+                await dataService.loadChannel(selectedChannel.id, sort: selectedSort, page: 1)
             }
         }
     }
@@ -121,7 +145,7 @@ public struct HomeView: View {
                         }
                         currentPage = 1
                         Task {
-                            await dataService.loadChannel(channel.id, page: 1)
+                            await dataService.loadChannel(channel.id, sort: selectedSort, page: 1)
                         }
                     } label: {
                         HStack(spacing: 5) {
@@ -158,12 +182,98 @@ public struct HomeView: View {
         }
     }
 
+    private var sortBar: some View {
+        HStack(spacing: 8) {
+            ForEach(MGTVFeedSort.allCases) { sort in
+                let isSelected = selectedSort == sort
+                Button {
+                    withAnimation(.snappy(duration: 0.18)) {
+                        selectedSort = sort
+                    }
+                    currentPage = 1
+                    Task {
+                        await dataService.loadChannel(selectedChannel.id, sort: sort, page: 1)
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: sort.iconSystemName)
+                            .font(.system(size: 10, weight: .bold))
+                        Text(sort.title)
+                            .font(.caption.weight(isSelected ? .bold : .medium))
+                    }
+                    .foregroundStyle(isSelected ? .orange : .secondary)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 5)
+                    .background(
+                        isSelected ? Color.orange.opacity(0.16) : Color.white.opacity(0.06),
+                        in: Capsule()
+                    )
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(isSelected ? Color.orange.opacity(0.45) : Color.clear, lineWidth: 0.8)
+                    )
+                }
+                .buttonStyle(.plain)
+            }
+            Spacer()
+        }
+        .padding(.leading, 16)
+        .padding(.trailing, trailingInset)
+    }
+
+    /// Netflix-inspired "今日热播 Top 10" shelf with big bold rank numerals beside vertical posters.
+    private func topTenShelf(shows: [MGTVShow]) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Text("TOP 10")
+                    .font(.caption.weight(.black))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(Color.red.gradient, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                Text("今日\(selectedChannel.title)热播榜")
+                    .font(.headline.weight(.bold))
+            }
+            .padding(.leading, 16)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(spacing: 14) {
+                    ForEach(Array(shows.enumerated()), id: \.element.id) { index, show in
+                        Button {
+                            playbackSession.openShow(show)
+                        } label: {
+                            HStack(alignment: .bottom, spacing: -14) {
+                                Text("\(index + 1)")
+                                    .font(.system(size: isOuterCompact ? 62 : 76, weight: .black, design: .rounded))
+                                    .foregroundStyle(
+                                        LinearGradient(
+                                            colors: [.white.opacity(0.9), .orange.opacity(0.45)],
+                                            startPoint: .top,
+                                            endPoint: .bottom
+                                        )
+                                    )
+                                    .shadow(color: .black.opacity(0.8), radius: 2, x: 1, y: 1)
+                                    .frame(minWidth: isOuterCompact ? 42 : 52, alignment: .trailing)
+                                    .zIndex(1)
+
+                                PosterCardView(show: show)
+                                    .frame(width: isOuterCompact ? 112 : 126)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.leading, 12)
+                .padding(.trailing, trailingInset)
+            }
+        }
+    }
+
     private func heroBanner(show: MGTVShow) -> some View {
         let heroHeight: CGFloat = isOuterCompact ? 172 : 240
         let favored = dataService.isFavorite(show)
 
         return ZStack(alignment: .bottomLeading) {
-            // Subtle warm cinema glow behind hero card
             RoundedRectangle(cornerRadius: 20, style: .continuous)
                 .fill(Color.orange.opacity(0.18))
                 .blur(radius: 22)

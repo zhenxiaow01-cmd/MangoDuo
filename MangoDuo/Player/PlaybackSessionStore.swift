@@ -34,6 +34,8 @@ public final class PlaybackSessionStore: ObservableObject {
     @Published public var isCleanScreen: Bool = false
     @Published public var ambientColor: Color = Color(red: 0.12, green: 0.08, blue: 0.05)
     @Published public var statusToast: String? = nil
+    @Published public var nextEpisodeCountdown: Int? = nil
+    @Published public var showSkipIntroPill: Bool = false
 
     public let avPlayer = AVPlayer()
     public let webPlayerController = CleanWebKitPlayerController()
@@ -47,6 +49,9 @@ public final class PlaybackSessionStore: ObservableObject {
     private var episodesPage: Int = 1
     private var fallbackWatchdogTask: Task<Void, Never>?
     private var fallbackStreamQueue: [MGTVStreamOption] = []
+    private var nextEpisodeCountdownTask: Task<Void, Never>?
+    private var dismissedNextCardForVideoId: String = ""
+    private var skippedIntroForVideoId: String = ""
     private var ambientTimerTask: Task<Void, Never>?
     private var videoOutput: AVPlayerItemVideoOutput?
     private let ciContext = CIContext(options: [.useSoftwareRenderer: false])
@@ -171,12 +176,23 @@ public final class PlaybackSessionStore: ObservableObject {
 
     public func playEpisode(_ episode: MGTVEpisode, startAt seconds: Double = 0) async {
         fallbackWatchdogTask?.cancel()
+        nextEpisodeCountdownTask?.cancel()
+        nextEpisodeCountdown = nil
+        showSkipIntroPill = false
         let token = UUID()
         playbackToken = token
 
+        // Auto-skip intro if enabled and starting a fresh non-trailer episode.
+        var effectiveStart = seconds
+        if seconds == 0 && !episode.isTrailer && preferences.skipIntroSeconds > 0 {
+            effectiveStart = preferences.skipIntroSeconds
+            skippedIntroForVideoId = episode.videoId
+            showToast("已自动跳过片头 \(Int(preferences.skipIntroSeconds)) 秒")
+        }
+
         currentEpisode = episode
         isBuffering = true
-        currentTime = seconds
+        currentTime = effectiveStart
         duration = 0
         danmakuItems = []
         comments = []
@@ -218,7 +234,7 @@ public final class PlaybackSessionStore: ObservableObject {
         switch preferences.enginePreference {
         case .webKitCompatible:
             fallbackStreamQueue = []
-            activateWebKitFallback(urlString: resolved.webPageURL, startAt: seconds)
+            activateWebKitFallback(urlString: resolved.webPageURL, startAt: effectiveStart)
         case .nativePreferred, .auto:
             let ordered = orderedNativeStreams(from: resolved)
             if let first = ordered.first {
@@ -226,13 +242,13 @@ public final class PlaybackSessionStore: ObservableObject {
                 startNativeAVPlayer(
                     stream: first,
                     headers: resolved.headers,
-                    startAt: seconds,
+                    startAt: effectiveStart,
                     allowFallback: preferences.enginePreference == .auto,
                     webURL: resolved.webPageURL
                 )
             } else {
                 fallbackStreamQueue = []
-                activateWebKitFallback(urlString: resolved.webPageURL, startAt: seconds)
+                activateWebKitFallback(urlString: resolved.webPageURL, startAt: effectiveStart)
             }
         }
 
@@ -355,14 +371,39 @@ public final class PlaybackSessionStore: ObservableObject {
         }
     }
 
-    public func playNextEpisode() {
+    public var nextPlayableEpisode: MGTVEpisode? {
         guard let current = currentEpisode,
               let idx = episodes.firstIndex(of: current),
-              idx + 1 < episodes.count else {
+              idx + 1 < episodes.count else { return nil }
+        return episodes[idx + 1]
+    }
+
+    /// Netflix-style one-tap Skip Intro action.
+    public func skipIntroNow() {
+        let jumpTarget = preferences.skipIntroSeconds > 0 ? max(currentTime + 15, preferences.skipIntroSeconds) : (currentTime + 90)
+        if let vid = currentEpisode?.videoId {
+            skippedIntroForVideoId = vid
+        }
+        showSkipIntroPill = false
+        seek(to: jumpTarget)
+        showToast("已跳过片头")
+    }
+
+    public func cancelNextEpisodeCountdown() {
+        nextEpisodeCountdownTask?.cancel()
+        nextEpisodeCountdown = nil
+        if let vid = currentEpisode?.videoId {
+            dismissedNextCardForVideoId = vid
+        }
+    }
+
+    public func playNextEpisode() {
+        nextEpisodeCountdownTask?.cancel()
+        nextEpisodeCountdown = nil
+        guard let next = nextPlayableEpisode else {
             showToast("已是最后一集")
             return
         }
-        let next = episodes[idx + 1]
         Task { await playEpisode(next, startAt: 0) }
     }
 
@@ -573,9 +614,56 @@ public final class PlaybackSessionStore: ObservableObject {
                     self.currentTime = sec
                     self.prefetchDanmakuIfNeeded(at: sec)
                     self.persistProgressIfNeeded(at: sec)
+                    self.evaluateNetflixOverlays(at: sec)
                 }
                 if let dur = self.avPlayer.currentItem?.duration.seconds, dur.isFinite && dur > 0 {
                     self.duration = dur
+                }
+            }
+        }
+    }
+
+    /// Drives Netflix-style Skip Intro pill (during 0:04..2:15) and Next-Episode countdown card near outro.
+    private func evaluateNetflixOverlays(at seconds: Double) {
+        guard let ep = currentEpisode else { return }
+
+        // 1. Show Netflix "跳过片头" pill on non-trailer full episodes between 4s and 135s.
+        let shouldShowIntro = !ep.isTrailer
+            && duration > 300
+            && seconds >= 4
+            && seconds <= 135
+            && skippedIntroForVideoId != ep.videoId
+        if showSkipIntroPill != shouldShowIntro {
+            withAnimation(.easeInOut(duration: 0.2)) {
+                showSkipIntroPill = shouldShowIntro
+            }
+        }
+
+        // 2. Show Netflix "即将播放下一集" 5s countdown near outro (or configured skipOutroSeconds).
+        guard preferences.autoPlayNextEpisode,
+              nextPlayableEpisode != nil,
+              dismissedNextCardForVideoId != ep.videoId,
+              nextEpisodeCountdown == nil,
+              duration > 180 else { return }
+
+        let triggerWindow = max(12.0, preferences.skipOutroSeconds)
+        let remaining = duration - seconds
+        if remaining > 0.5 && remaining <= triggerWindow {
+            startNextEpisodeCountdown(for: ep.videoId)
+        }
+    }
+
+    private func startNextEpisodeCountdown(for videoId: String) {
+        nextEpisodeCountdownTask?.cancel()
+        nextEpisodeCountdown = 5
+        nextEpisodeCountdownTask = Task { @MainActor [weak self] in
+            for tick in stride(from: 4, through: 0, by: -1) {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard let self, !Task.isCancelled, self.currentEpisode?.videoId == videoId else { return }
+                if tick == 0 {
+                    self.playNextEpisode()
+                } else {
+                    self.nextEpisodeCountdown = tick
                 }
             }
         }

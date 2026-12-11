@@ -57,14 +57,14 @@ public final class MGTVNativeAPI {
         return data
     }
 
-    /// Fetches channel catalog directly from `pianku.api.mgtv.com` (verified HTTP 200).
-    /// For "精选" (`1000`), aggregates top trending items across Variety, Drama, Movie, and Anime.
-    public func fetchChannelFeed(channelId: String, page: Int = 1) async throws -> [MGTVShow] {
+    /// Fetches channel catalog directly from `pianku.api.mgtv.com` (verified HTTP 200)
+    /// supporting `c2` (最热), `c1` (最新更新), and `c4` (高分好评).
+    public func fetchChannelFeed(channelId: String, sort: MGTVFeedSort = .hot, page: Int = 1) async throws -> [MGTVShow] {
         if channelId == "1000" {
             let subChannels = ["1", "2", "3", "50"]
             var buckets: [[MGTVShow]] = []
             for cid in subChannels {
-                if let items = try? await fetchSinglePiankuChannel(channelId: cid, page: page, pageSize: 12) {
+                if let items = try? await fetchSinglePiankuChannel(channelId: cid, sort: sort, page: page, pageSize: 12) {
                     buckets.append(items)
                 }
             }
@@ -82,11 +82,11 @@ public final class MGTVNativeAPI {
             }
             return merged
         }
-        return try await fetchSinglePiankuChannel(channelId: channelId, page: page, pageSize: 30)
+        return try await fetchSinglePiankuChannel(channelId: channelId, sort: sort, page: page, pageSize: 30)
     }
 
-    private func fetchSinglePiankuChannel(channelId: String, page: Int, pageSize: Int) async throws -> [MGTVShow] {
-        let url = "https://pianku.api.mgtv.com/rider/list/pcweb/v3?allowedRC=1&platform=pcweb&channelId=\(channelId)&pn=\(page)&pc=\(pageSize)&hudong=1&_support=10000000"
+    private func fetchSinglePiankuChannel(channelId: String, sort: MGTVFeedSort, page: Int, pageSize: Int) async throws -> [MGTVShow] {
+        let url = "https://pianku.api.mgtv.com/rider/list/pcweb/v3?allowedRC=1&platform=pcweb&channelId=\(channelId)&pn=\(page)&pc=\(pageSize)&hudong=1&sort=\(sort.rawValue)&_support=10000000"
         let data = try await fetchData(urlString: url, includeCookies: true)
         return MGTVResponseParser.parseShows(from: data, fallbackChannelId: channelId)
     }

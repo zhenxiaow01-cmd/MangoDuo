@@ -8,14 +8,14 @@
       "name": "芒多",
       "bundleIdentifier": "com.mangoduo.app",
       "developerName": "MangoDuo",
-      "version": "0.2.2",
+      "version": "0.3.0",
       "versionDate": "2026-12-11",
-      "versionDescription": "重大稳定性与流畅度升级：CoreAnimation GPU 120Hz 硬件弹幕引擎（彻底丝滑零卡顿）、修复点击视频误触发2倍速（需真长按0.45秒）、观影防自动熄屏待机、原生AVPlayer多清晰度自动降级链+消除关闭广告过滤报错、精准区分第X期上/下/加更/抢鲜/预告，并合并最新月度分集与无缓存即时更新。",
-      "downloadURL": "https://github.com/zhenxiaow01-cmd/MangoDuo/releases/download/v0.2.2/MangoDuo-unsigned.ipa",
+      "versionDescription": "奈飞影院大版本：含全部 v0.2.2 修复（120Hz GPU弹幕/防息屏/点击不误触2x/原生降级链/准确期数与无缓存同步），新增选集正片/加更筛选与最新倒序、左滑亮度+右滑音量+躺看防误触锁、自动跳过片头片尾、首页最热/最新/高分排序，以及奈飞同款「跳过片头」浮动胶囊、「下一集即将播放」倒计时卡、分集进度条、Top 10 大数字榜与「随便看看」随机开播。",
+      "downloadURL": "https://github.com/zhenxiaow01-cmd/MangoDuo/releases/download/v0.3.0/MangoDuo-unsigned.ipa",
       "localizedDescription": "专为 iPhone Duo 折叠屏打造的原生 SwiftUI 第三方芒果TV客户端（开源、非官方，参考 DouDuo / GuoDuo 适配理念）。",
       "iconURL": "https://raw.githubusercontent.com/zhenxiaow01-cmd/MangoDuo/main/MangoDuo/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png",
       "tintColor": "FF7318",
-      "size": 3000000
+      "size": 3100000
     }
   ]
 }

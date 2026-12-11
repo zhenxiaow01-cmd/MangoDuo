@@ -1,5 +1,29 @@
 import Foundation
 
+public enum MGTVFeedSort: String, CaseIterable, Identifiable, Codable, Sendable {
+    case hot = "c2"
+    case latest = "c1"
+    case topRated = "c4"
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .hot: return "最热"
+        case .latest: return "最新更新"
+        case .topRated: return "高分好评"
+        }
+    }
+
+    public var iconSystemName: String {
+        switch self {
+        case .hot: return "flame.fill"
+        case .latest: return "clock.badge.checkmark"
+        case .topRated: return "star.fill"
+        }
+    }
+}
+
 public struct MGTVChannel: Identifiable, Hashable, Codable, Sendable {
     public let id: String
     public let title: String
@@ -81,6 +105,18 @@ public struct MGTVEpisode: Identifiable, Hashable, Codable, Sendable {
         if !subTitle.isEmpty { return subTitle }
         if !title.isEmpty { return title }
         return "第\(indexLabel)集"
+    }
+
+    public var isBonusOrExtra: Bool {
+        let combined = "\(indexLabel) \(title)"
+        for keyword in ["加更", "抢鲜", "抢先", "纯享", "先导", "超前企划", "彩蛋", "花絮", "会员版"] {
+            if combined.contains(keyword) { return true }
+        }
+        return false
+    }
+
+    public var isMainFeature: Bool {
+        !isTrailer && !isBonusOrExtra
     }
 
     public var webURL: URL? {

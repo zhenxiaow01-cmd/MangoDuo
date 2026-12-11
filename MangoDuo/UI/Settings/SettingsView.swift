@@ -63,6 +63,21 @@ public struct SettingsView: View {
                     }
 
                     Toggle("播完自动连播下一集", isOn: $preferences.autoPlayNextEpisode)
+                    Picker("自动跳过片头", selection: $preferences.skipIntroSeconds) {
+                        Text("关闭").tag(0.0)
+                        Text("30 秒").tag(30.0)
+                        Text("60 秒").tag(60.0)
+                        Text("90 秒").tag(90.0)
+                        Text("120 秒").tag(120.0)
+                        Text("150 秒").tag(150.0)
+                    }
+                    Picker("自动跳过片尾（触发下集倒计时）", selection: $preferences.skipOutroSeconds) {
+                        Text("关闭（片尾前 12 秒提示）").tag(0.0)
+                        Text("30 秒").tag(30.0)
+                        Text("60 秒").tag(60.0)
+                        Text("90 秒").tag(90.0)
+                        Text("120 秒").tag(120.0)
+                    }
                     Toggle("后台继续播放音频", isOn: $preferences.backgroundAudioEnabled)
                     Toggle("清屏退后台自动画中画", isOn: $preferences.autoPiPOnCleanScreen)
                 }
@@ -102,7 +117,7 @@ public struct SettingsView: View {
                 }
 
                 Section("关于芒多 (MangoDuo)") {
-                    LabeledContent("版本", value: "0.2.2 (iOS 27.2 SDK)")
+                    LabeledContent("版本", value: "0.3.0 (iOS 27.2 SDK)")
                     Text("非官方开源第三方客户端，参考 DouDuo / GuoDuo 折叠屏适配理念。不存储内容、不绕过会员与版权保护，仅用于个人学习与 iPhone Duo 大屏体验优化。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
