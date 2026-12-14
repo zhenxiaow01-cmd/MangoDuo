@@ -80,6 +80,7 @@ public struct SettingsView: View {
                     }
                     Toggle("后台继续播放音频", isOn: $preferences.backgroundAudioEnabled)
                     Toggle("清屏退后台自动画中画", isOn: $preferences.autoPiPOnCleanScreen)
+                    Toggle("全屏沉浸悬浮时钟/电量", isOn: $preferences.showFloatingClock)
                 }
 
                 Section("弹幕设置") {
@@ -117,7 +118,7 @@ public struct SettingsView: View {
                 }
 
                 Section("关于芒多 (MangoDuo)") {
-                    LabeledContent("版本", value: "0.3.1 (iOS 27.2 SDK)")
+                    LabeledContent("版本", value: "0.4.0 (iOS 27.2 SDK)")
                     Text("非官方开源第三方客户端，参考 DouDuo / GuoDuo 折叠屏适配理念。不存储内容、不绕过会员与版权保护，仅用于个人学习与 iPhone Duo 大屏体验优化。")
                         .font(.caption)
                         .foregroundStyle(.secondary)

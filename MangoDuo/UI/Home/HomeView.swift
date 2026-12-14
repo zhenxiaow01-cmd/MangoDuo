@@ -10,6 +10,7 @@ public struct HomeView: View {
     @ObservedObject var playbackSession: PlaybackSessionStore
 
     @State private var selectedChannel: MGTVChannel = MGTVChannel.defaults[0]
+    @State private var selectedSubGenre: MGTVSubGenre = .all
     @State private var selectedSort: MGTVFeedSort = .hot
     @State private var currentPage: Int = 1
 
@@ -27,11 +28,14 @@ public struct HomeView: View {
                 VStack(alignment: .leading, spacing: isOuterCompact ? 14 : 20) {
                     VStack(alignment: .leading, spacing: 8) {
                         channelBar
+                        if selectedChannel.id != "1000" {
+                            subGenreBar
+                        }
                         sortBar
                     }
                     .padding(.top, max(layout.topOcclusionInset > 0 ? 4 : 0, 0))
 
-                    let shows = dataService.shows(for: selectedChannel.id, sort: selectedSort)
+                    let shows = dataService.shows(for: selectedChannel.id, sort: selectedSort, kindId: selectedSubGenre.tagId)
 
                     if let hero = shows.first {
                         heroBanner(show: hero)
@@ -50,7 +54,10 @@ public struct HomeView: View {
 
                     VStack(alignment: .leading, spacing: 12) {
                         HStack {
-                            Text("\(selectedChannel.title) · \(selectedSort.title)")
+                            let sectionHeader = selectedSubGenre.tagId == "a1"
+                                ? "\(selectedChannel.title) · \(selectedSort.title)"
+                                : "\(selectedChannel.title) · \(selectedSubGenre.tagName) · \(selectedSort.title)"
+                            Text(sectionHeader)
                                 .font(isOuterCompact ? .headline.weight(.bold) : .title3.weight(.bold))
                             Spacer()
                             if dataService.isLoadingChannel {
@@ -85,7 +92,12 @@ public struct HomeView: View {
                         Button {
                             currentPage += 1
                             Task {
-                                await dataService.loadChannel(selectedChannel.id, sort: selectedSort, page: currentPage)
+                                await dataService.loadChannel(
+                                    selectedChannel.id,
+                                    sort: selectedSort,
+                                    kindId: selectedSubGenre.tagId,
+                                    page: currentPage
+                                )
                             }
                         } label: {
                             HStack(spacing: 6) {
@@ -111,14 +123,20 @@ public struct HomeView: View {
             }
             .refreshable {
                 currentPage = 1
-                await dataService.loadChannel(selectedChannel.id, sort: selectedSort, page: 1, forceRefresh: true)
+                await dataService.loadChannel(
+                    selectedChannel.id,
+                    sort: selectedSort,
+                    kindId: selectedSubGenre.tagId,
+                    page: 1,
+                    forceRefresh: true
+                )
             }
             .navigationTitle(isOuterCompact ? "芒多" : "芒多 · \(layout.posture.displayName)")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
-                        let pool = dataService.shows(for: selectedChannel.id, sort: selectedSort)
+                        let pool = dataService.shows(for: selectedChannel.id, sort: selectedSort, kindId: selectedSubGenre.tagId)
                         if let pick = pool.randomElement() {
                             playbackSession.openShow(pick)
                         }
@@ -129,7 +147,7 @@ public struct HomeView: View {
                 }
             }
             .task {
-                await dataService.loadChannel(selectedChannel.id, sort: selectedSort, page: 1)
+                await dataService.loadChannel(selectedChannel.id, sort: selectedSort, kindId: selectedSubGenre.tagId, page: 1)
             }
         }
     }
@@ -142,10 +160,13 @@ public struct HomeView: View {
                     Button {
                         withAnimation(.snappy(duration: 0.2)) {
                             selectedChannel = channel
+                            selectedSubGenre = .all
                         }
                         currentPage = 1
                         Task {
-                            await dataService.loadChannel(channel.id, sort: selectedSort, page: 1)
+                            async let subLoad: Void = dataService.loadSubGenresIfNeeded(for: channel.id)
+                            async let feedLoad: Void = dataService.loadChannel(channel.id, sort: selectedSort, kindId: "a1", page: 1)
+                            _ = await (subLoad, feedLoad)
                         }
                     } label: {
                         HStack(spacing: 5) {
@@ -182,6 +203,49 @@ public struct HomeView: View {
         }
     }
 
+    /// Inline secondary genre/category filter bar inspired by MarcoMovie v0.8.12 (`大分类 · 二级分类`).
+    private var subGenreBar: some View {
+        let genres = dataService.subGenres(for: selectedChannel.id)
+        return Group {
+            if genres.count > 1 {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 7) {
+                        ForEach(genres) { genre in
+                            let isSelected = genre.tagId == selectedSubGenre.tagId
+                            Button {
+                                withAnimation(.snappy(duration: 0.18)) {
+                                    selectedSubGenre = genre
+                                }
+                                currentPage = 1
+                                Task {
+                                    await dataService.loadChannel(
+                                        selectedChannel.id,
+                                        sort: selectedSort,
+                                        kindId: genre.tagId,
+                                        page: 1
+                                    )
+                                }
+                            } label: {
+                                Text(genre.tagName)
+                                    .font(.caption.weight(isSelected ? .bold : .medium))
+                                    .foregroundStyle(isSelected ? Color.white : Color.secondary)
+                                    .padding(.horizontal, 11)
+                                    .padding(.vertical, 5)
+                                    .background(
+                                        isSelected ? Color.orange.opacity(0.85) : Color.white.opacity(0.08),
+                                        in: Capsule()
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.leading, 16)
+                    .padding(.trailing, trailingInset)
+                }
+            }
+        }
+    }
+
     private var sortBar: some View {
         HStack(spacing: 8) {
             ForEach(MGTVFeedSort.allCases) { sort in
@@ -192,7 +256,12 @@ public struct HomeView: View {
                     }
                     currentPage = 1
                     Task {
-                        await dataService.loadChannel(selectedChannel.id, sort: sort, page: 1)
+                        await dataService.loadChannel(
+                            selectedChannel.id,
+                            sort: sort,
+                            kindId: selectedSubGenre.tagId,
+                            page: 1
+                        )
                     }
                 } label: {
                     HStack(spacing: 4) {
@@ -270,7 +339,7 @@ public struct HomeView: View {
     }
 
     private func heroBanner(show: MGTVShow) -> some View {
-        let heroHeight: CGFloat = isOuterCompact ? 172 : 240
+        let heroHeight: CGFloat = isOuterCompact ? 182 : 260
         let favored = dataService.isFavorite(show)
 
         return ZStack(alignment: .bottomLeading) {
@@ -283,7 +352,7 @@ public struct HomeView: View {
                 .frame(maxWidth: .infinity)
                 .frame(height: heroHeight)
                 .overlay {
-                    CachedMGTVImage(urlString: show.bannerURL) {
+                    CachedMGTVImage(urlString: show.bannerURL, upperThirdCrop: true) {
                         LinearGradient(
                             colors: [Color.orange.opacity(0.6), Color.black.opacity(0.92)],
                             startPoint: .topTrailing,
@@ -293,8 +362,15 @@ public struct HomeView: View {
                 }
                 .clipped()
                 .overlay {
+                    // Multi-stop smooth narrative scrim eliminating hard horizontal divider edges.
                     LinearGradient(
-                        colors: [.black.opacity(0.1), .black.opacity(0.35), .black.opacity(0.90)],
+                        stops: [
+                            .init(color: .black.opacity(0.05), location: 0.0),
+                            .init(color: .black.opacity(0.12), location: 0.34),
+                            .init(color: .black.opacity(0.42), location: 0.62),
+                            .init(color: .black.opacity(0.76), location: 0.84),
+                            .init(color: .black.opacity(0.93), location: 1.0)
+                        ],
                         startPoint: .top,
                         endPoint: .bottom
                     )

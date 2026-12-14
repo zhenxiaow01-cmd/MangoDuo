@@ -74,14 +74,33 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             AD_HOC_CODE_SIGNING_ALLOWED=NO
 
-      - name: Package MangoDuo-unsigned.ipa and verify Info.plist
+      - name: Package MangoDuo-unsigned.ipa and verify Mach-O SDK + Info.plist
         run: |
           APP_PATH="$RUNNER_TEMP/MangoDuo.xcarchive/Products/Applications/MangoDuo.app"
           test -d "$APP_PATH"
           echo "Verifying Info.plist metadata:"
-          /usr/libexec/PlistBuddy -c "Print :CFBundleDisplayName" "$APP_PATH/Info.plist"
-          /usr/libexec/PlistBuddy -c "Print :UIDeviceFamily" "$APP_PATH/Info.plist"
-          /usr/libexec/PlistBuddy -c "Print :CADisableMinimumFrameDurationOnPhone" "$APP_PATH/Info.plist"
+          DISPLAY_NAME=$(/usr/libexec/PlistBuddy -c "Print :CFBundleDisplayName" "$APP_PATH/Info.plist")
+          DEVICE_FAMILY=$(/usr/libexec/PlistBuddy -c "Print :UIDeviceFamily" "$APP_PATH/Info.plist")
+          HIGH_FPS=$(/usr/libexec/PlistBuddy -c "Print :CADisableMinimumFrameDurationOnPhone" "$APP_PATH/Info.plist")
+          echo "  CFBundleDisplayName=$DISPLAY_NAME"
+          echo "  UIDeviceFamily=$DEVICE_FAMILY"
+          echo "  CADisableMinimumFrameDurationOnPhone=$HIGH_FPS"
+          test "$DISPLAY_NAME" = "芒多"
+          echo "$DEVICE_FAMILY" | grep -q "1"
+          echo "$DEVICE_FAMILY" | grep -q "2"
+
+          echo "Verifying Mach-O linked SDK (guards against letterboxed straight-phone fallback):"
+          BINARY_PATH="$APP_PATH/MangoDuo"
+          test -f "$BINARY_PATH"
+          BUILD_INFO=$(otool -l "$BINARY_PATH" | awk '/LC_BUILD_VERSION/,/ntools/' || true)
+          echo "$BUILD_INFO"
+          LINKED_SDK=$(echo "$BUILD_INFO" | awk '$1 == "sdk" { print $2; exit }')
+          echo "  Detected Mach-O linked SDK: $LINKED_SDK"
+          MAJOR_SDK=$(echo "$LINKED_SDK" | cut -d. -f1)
+          if [ -z "$MAJOR_SDK" ] || [ "$MAJOR_SDK" -lt 27 ]; then
+            echo "ERROR: Expected iOS 27+ SDK for native iPhone Duo posture support, got '$LINKED_SDK'"
+            exit 1
+          fi
 
           mkdir -p "$RUNNER_TEMP/ipa/Payload"
           cp -R "$APP_PATH" "$RUNNER_TEMP/ipa/Payload/"
@@ -89,6 +108,7 @@ jobs:
           cd "$RUNNER_TEMP/ipa"
           zip -qry "${{ github.workspace }}/output/MangoDuo-unsigned.ipa" Payload
           ls -lh "${{ github.workspace }}/output/MangoDuo-unsigned.ipa"
+          shasum -a 256 "${{ github.workspace }}/output/MangoDuo-unsigned.ipa"
 
       - name: Upload unsigned IPA artifact
         uses: actions/upload-artifact@v4

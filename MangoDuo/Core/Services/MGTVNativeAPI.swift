@@ -57,15 +57,23 @@ public final class MGTVNativeAPI {
         return data
     }
 
+    /// Fetches live sub-genre (`kind`) tags for a Mango TV channel from `pianku.api.mgtv.com/rider/config/channel/v1`.
+    public func fetchChannelSubGenres(channelId: String) async throws -> [MGTVSubGenre] {
+        guard channelId != "1000" else { return [.all] }
+        let url = "https://pianku.api.mgtv.com/rider/config/channel/v1?channelId=\(channelId)&platform=pcweb&_support=10000000"
+        let data = try await fetchData(urlString: url, includeCookies: true)
+        return MGTVResponseParser.parseChannelSubGenres(from: data)
+    }
+
     /// Fetches channel catalog directly from `pianku.api.mgtv.com` (verified HTTP 200)
-    /// supporting `c2` (最热), `c1` (最新更新), and `c4` (高分好评).
-    public func fetchChannelFeed(channelId: String, sort: MGTVFeedSort = .hot, page: Int = 1) async throws -> [MGTVShow] {
+    /// supporting `c2` (最热), `c1` (最新更新), `c4` (高分好评), and optional sub-genre `kind` tag.
+    public func fetchChannelFeed(channelId: String, sort: MGTVFeedSort = .hot, kindId: String = "a1", page: Int = 1) async throws -> [MGTVShow] {
         if channelId == "1000" {
             let subChannels = ["1", "2", "3", "50"]
             let buckets: [(Int, [MGTVShow])] = await withTaskGroup(of: (Int, [MGTVShow]).self) { group in
                 for (order, cid) in subChannels.enumerated() {
                     group.addTask {
-                        let items = (try? await self.fetchSinglePiankuChannel(channelId: cid, sort: sort, page: page, pageSize: 12)) ?? []
+                        let items = (try? await self.fetchSinglePiankuChannel(channelId: cid, sort: sort, kindId: "a1", page: page, pageSize: 12)) ?? []
                         return (order, items)
                     }
                 }
@@ -91,11 +99,14 @@ public final class MGTVNativeAPI {
             }
             return merged
         }
-        return try await fetchSinglePiankuChannel(channelId: channelId, sort: sort, page: page, pageSize: 30)
+        return try await fetchSinglePiankuChannel(channelId: channelId, sort: sort, kindId: kindId, page: page, pageSize: 30)
     }
 
-    private func fetchSinglePiankuChannel(channelId: String, sort: MGTVFeedSort, page: Int, pageSize: Int) async throws -> [MGTVShow] {
-        let url = "https://pianku.api.mgtv.com/rider/list/pcweb/v3?allowedRC=1&platform=pcweb&channelId=\(channelId)&pn=\(page)&pc=\(pageSize)&hudong=1&sort=\(sort.rawValue)&_support=10000000"
+    private func fetchSinglePiankuChannel(channelId: String, sort: MGTVFeedSort, kindId: String, page: Int, pageSize: Int) async throws -> [MGTVShow] {
+        var url = "https://pianku.api.mgtv.com/rider/list/pcweb/v3?allowedRC=1&platform=pcweb&channelId=\(channelId)&pn=\(page)&pc=\(pageSize)&hudong=1&sort=\(sort.rawValue)&_support=10000000"
+        if !kindId.isEmpty && kindId != "a1" {
+            url += "&kind=\(kindId)"
+        }
         let data = try await fetchData(urlString: url, includeCookies: true)
         return MGTVResponseParser.parseShows(from: data, fallbackChannelId: channelId)
     }

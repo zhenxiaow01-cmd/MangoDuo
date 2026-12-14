@@ -75,6 +75,7 @@ public final class PlayerUserPreferences: ObservableObject {
         static let autoPlayNext = "md.autoPlayNext"
         static let skipIntroSeconds = "md.skipIntroSeconds"
         static let skipOutroSeconds = "md.skipOutroSeconds"
+        static let showFloatingClock = "md.showFloatingClock"
     }
 
     @Published public var enginePreference: PlaybackEnginePreference {
@@ -122,6 +123,9 @@ public final class PlayerUserPreferences: ObservableObject {
     @Published public var skipOutroSeconds: Double {
         didSet { UserDefaults.standard.set(skipOutroSeconds, forKey: Keys.skipOutroSeconds) }
     }
+    @Published public var showFloatingClock: Bool {
+        didSet { UserDefaults.standard.set(showFloatingClock, forKey: Keys.showFloatingClock) }
+    }
 
     public init() {
         let ud = UserDefaults.standard
@@ -140,5 +144,6 @@ public final class PlayerUserPreferences: ObservableObject {
         self.autoPlayNextEpisode = ud.object(forKey: Keys.autoPlayNext) as? Bool ?? true
         self.skipIntroSeconds = ud.object(forKey: Keys.skipIntroSeconds) as? Double ?? 0
         self.skipOutroSeconds = ud.object(forKey: Keys.skipOutroSeconds) as? Double ?? 0
+        self.showFloatingClock = ud.object(forKey: Keys.showFloatingClock) as? Bool ?? true
     }
 }

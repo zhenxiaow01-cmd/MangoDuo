@@ -50,15 +50,20 @@ public struct PlayerGestureOverlay: View {
     @Binding var showControls: Bool
     public let isLocked: Bool
     public let onTapWhileLocked: () -> Void
+    public let onEdgeSwipeBack: (() -> Void)?
+
+    private let leftEdgeBackZoneWidth: CGFloat = 44
 
     private enum DragMode {
         case none
+        case edgeSwipeBack
         case horizontalSeek
         case leftBrightness
         case rightVolume
     }
 
     @State private var dragMode: DragMode = .none
+    @State private var edgeSwipeProgress: CGFloat = 0
     @State private var scrubStartSeconds: Double = 0
     @State private var scrubPreviewSeconds: Double = 0
     @State private var startBrightness: CGFloat = 0.5
@@ -77,13 +82,15 @@ public struct PlayerGestureOverlay: View {
         preferences: PlayerUserPreferences,
         showControls: Binding<Bool>,
         isLocked: Bool = false,
-        onTapWhileLocked: @escaping () -> Void = {}
+        onTapWhileLocked: @escaping () -> Void = {},
+        onEdgeSwipeBack: (() -> Void)? = nil
     ) {
         self.session = session
         self.preferences = preferences
         self._showControls = showControls
         self.isLocked = isLocked
         self.onTapWhileLocked = onTapWhileLocked
+        self.onEdgeSwipeBack = onEdgeSwipeBack
     }
 
     public var body: some View {
@@ -125,8 +132,14 @@ public struct PlayerGestureOverlay: View {
 
                                     guard !didActivateLongPressBoost else { return }
 
-                                    if dragMode == .none && (dx > 16 || dy > 16) {
-                                        if dx > dy {
+                                    if dragMode == .none && (dx > 14 || dy > 14) {
+                                        if value.startLocation.x < leftEdgeBackZoneWidth {
+                                            // MarcoMovie v0.8.12 inspired 44pt left-edge priority zone:
+                                            // prevents brightness/seek drags from hijacking edge-back swipes.
+                                            if value.translation.width > 14 && dx > dy {
+                                                dragMode = .edgeSwipeBack
+                                            }
+                                        } else if dx > dy {
                                             dragMode = .horizontalSeek
                                             scrubStartSeconds = session.currentTime
                                         } else if value.startLocation.x < geo.size.width * 0.5 {
@@ -139,6 +152,9 @@ public struct PlayerGestureOverlay: View {
                                     }
 
                                     switch dragMode {
+                                    case .edgeSwipeBack:
+                                        edgeSwipeProgress = min(max(value.translation.width / 88.0, 0), 1)
+
                                     case .horizontalSeek:
                                         let delta = Double(value.translation.width) * 0.45
                                         let maxDur = session.duration > 0 ? session.duration : (scrubStartSeconds + 600)
@@ -161,13 +177,19 @@ public struct PlayerGestureOverlay: View {
                                         break
                                     }
                                 }
-                                .onEnded { _ in
+                                .onEnded { value in
                                     touchDownLocation = nil
                                     cancelPendingLongPress(keepActiveBoost: false)
-                                    if dragMode == .horizontalSeek {
+                                    if dragMode == .edgeSwipeBack {
+                                        if value.translation.width > 72 && abs(value.translation.height) < 60 {
+                                            boostHaptic.impactOccurred()
+                                            onEdgeSwipeBack?()
+                                        }
+                                    } else if dragMode == .horizontalSeek {
                                         session.seek(to: scrubPreviewSeconds)
                                     }
                                     dragMode = .none
+                                    edgeSwipeProgress = 0
                                     currentBrightnessHUD = nil
                                     currentVolumeHUD = nil
                                 }
@@ -201,6 +223,28 @@ public struct PlayerGestureOverlay: View {
                         .background(.ultraThinMaterial, in: Capsule())
                         .overlay(Capsule().strokeBorder(.orange.opacity(0.5), lineWidth: 0.8))
                         .padding(.top, 18)
+                        Spacer()
+                    }
+                    .allowsHitTesting(false)
+                }
+
+                // Left-edge swipe-to-minimize visual affordance
+                if dragMode == .edgeSwipeBack && edgeSwipeProgress > 0.1 {
+                    HStack {
+                        HStack(spacing: 4) {
+                            Image(systemName: "chevron.left")
+                                .font(.footnote.weight(.bold))
+                            if edgeSwipeProgress >= 0.8 {
+                                Text("松手缩为小窗")
+                                    .font(.caption2.weight(.semibold))
+                            }
+                        }
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(Color.black.opacity(0.68), in: Capsule())
+                        .overlay(Capsule().strokeBorder(Color.orange.opacity(edgeSwipeProgress >= 0.8 ? 0.85 : 0.35), lineWidth: 1))
+                        .padding(.leading, 10 + edgeSwipeProgress * 14)
                         Spacer()
                     }
                     .allowsHitTesting(false)

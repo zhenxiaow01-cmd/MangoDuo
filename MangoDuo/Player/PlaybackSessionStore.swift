@@ -25,6 +25,32 @@ public enum SleepTimerOption: Equatable, Hashable, Sendable {
     ]
 }
 
+/// Pure, unit-testable stream ordering resolver inspired by MarcoMovie's `PlaybackLineSelectionResolver`.
+/// Locks the user's explicitly selected quality so folding, rotation, or auto-next never silently reverts.
+public enum StreamSelectionResolver {
+    public static func orderNativeStreams(
+        from streams: [MGTVStreamOption],
+        lockedQualityName: String?,
+        preferredQualityName: String
+    ) -> [MGTVStreamOption] {
+        let unlocked = streams.filter { !$0.isDRM && !$0.isVIPLocked && !$0.url.isEmpty }
+        guard !unlocked.isEmpty else { return [] }
+
+        let target = (lockedQualityName?.isEmpty == false ? lockedQualityName : nil)
+            ?? (preferredQualityName != "自动最高" ? preferredQualityName : nil)
+
+        if let target,
+           let idx = unlocked.firstIndex(where: { $0.qualityName == target || $0.qualityName.contains(target) }) {
+            var reordered = [unlocked[idx]]
+            for (i, item) in unlocked.enumerated() where i != idx {
+                reordered.append(item)
+            }
+            return reordered
+        }
+        return unlocked
+    }
+}
+
 /// Root-owned playback session store ensuring folding, unfolding, and rotation
 /// on iPhone Duo NEVER tear down or interrupt active playback.
 @MainActor
@@ -81,6 +107,8 @@ public final class PlaybackSessionStore: ObservableObject {
     private var didPlayToEndCancellable: AnyCancellable?
     private var activeLoadTask: Task<Void, Never>?
     private var playbackToken = UUID()
+    private var streamSelectionGeneration: Int = 0
+    private var lockedQualityName: String? = nil
     private var episodesPage: Int = 1
     private var commentsPage: Int = 1
     private var fallbackWatchdogTask: Task<Void, Never>?
@@ -405,6 +433,13 @@ public final class PlaybackSessionStore: ObservableObject {
         }
     }
 
+    /// True when the active title is a single-entry movie or standalone special
+    /// so DuoPlayerSceneView switches its side panel to a Cinema Detail layout instead of a 1-item grid.
+    public var isSingleMoviePresentation: Bool {
+        guard activeShow != nil else { return false }
+        return episodes.count == 1 && !hasMoreEpisodes
+    }
+
     public func switchQuality(_ stream: MGTVStreamOption) {
         guard let resolved = resolvedPlayback else { return }
         if stream.isVIPLocked {
@@ -412,6 +447,8 @@ public final class PlaybackSessionStore: ObservableObject {
             return
         }
         let resume = currentTime
+        streamSelectionGeneration += 1
+        lockedQualityName = stream.qualityName
         selectedStream = stream
         preferences.preferredQualityName = stream.qualityName
         let unlocked = resolved.streams.filter { !$0.isDRM && !$0.isVIPLocked && !$0.url.isEmpty && $0.id != stream.id }
@@ -421,21 +458,15 @@ public final class PlaybackSessionStore: ObservableObject {
         } else {
             startNativeAVPlayer(stream: stream, headers: resolved.headers, startAt: resume, allowFallback: true, webURL: resolved.webPageURL)
         }
-        showToast("已切换并记住清晰度：\(stream.qualityName)")
+        showToast("已锁定并记住清晰度：\(stream.qualityName)")
     }
 
     private func orderedNativeStreams(from resolved: MGTVResolvedPlayback) -> [MGTVStreamOption] {
-        let unlocked = resolved.streams.filter { !$0.isDRM && !$0.isVIPLocked && !$0.url.isEmpty }
-        guard !unlocked.isEmpty else { return [] }
-        let pref = preferences.preferredQualityName
-        if pref != "自动最高", let idx = unlocked.firstIndex(where: { $0.qualityName == pref || $0.qualityName.contains(pref) }) {
-            var reordered = [unlocked[idx]]
-            for (i, item) in unlocked.enumerated() where i != idx {
-                reordered.append(item)
-            }
-            return reordered
-        }
-        return unlocked
+        StreamSelectionResolver.orderNativeStreams(
+            from: resolved.streams,
+            lockedQualityName: lockedQualityName,
+            preferredQualityName: preferences.preferredQualityName
+        )
     }
 
     public func toggleEngineManually() {
@@ -585,7 +616,7 @@ public final class PlaybackSessionStore: ObservableObject {
     public func handleScenePhaseChange(_ phase: ScenePhase) {
         switch phase {
         case .background:
-            UIApplication.shared.isIdleTimerDisabled = false
+            ScreenAwakeGuard.shared.releaseAll()
             guard activeEngine == .nativeAVPlayer else { return }
             let pipActive = pipController?.isPictureInPictureActive ?? false
             if !preferences.backgroundAudioEnabled && !pipActive && isPlaying {
@@ -614,9 +645,10 @@ public final class PlaybackSessionStore: ObservableObject {
         syncIdleTimer()
     }
 
-    /// Prevents screen dimming & auto-lock while video is actively playing in full player view.
+    /// Reference-counted screen awake synchronization preventing state races across
+    /// full-screen playback, half-folded tabletop mode, mini-player, and pause/background.
     private func syncIdleTimer() {
-        UIApplication.shared.isIdleTimerDisabled = (isPlaying && isPresentingPlayer)
+        ScreenAwakeGuard.shared.setActive(isPlaying && isPresentingPlayer, reason: "player.active")
     }
 
     public func showToast(_ text: String) {
@@ -658,6 +690,8 @@ public final class PlaybackSessionStore: ObservableObject {
         webPlayerController.pause()
         activeEngine = .nativeAVPlayer
         selectedStream = stream
+        streamSelectionGeneration += 1
+        let activeGeneration = streamSelectionGeneration
 
         let asset = AVURLAsset(url: url, options: [
             "AVURLAssetHTTPHeaderFieldsKey": headers,
@@ -697,7 +731,7 @@ public final class PlaybackSessionStore: ObservableObject {
         itemStatusCancellable = item.publisher(for: \.status)
             .receive(on: DispatchQueue.main)
             .sink { [weak self] status in
-                guard let self else { return }
+                guard let self, self.streamSelectionGeneration == activeGeneration else { return }
                 switch status {
                 case .readyToPlay:
                     self.isBuffering = false
@@ -719,7 +753,7 @@ public final class PlaybackSessionStore: ObservableObject {
             fallbackWatchdogTask = Task { @MainActor [weak self] in
                 // Allow 8.5s for high-bitrate VIP 1080P HLS streams before cascading down.
                 try? await Task.sleep(nanoseconds: 8_500_000_000)
-                guard let self, !Task.isCancelled else { return }
+                guard let self, !Task.isCancelled, self.streamSelectionGeneration == activeGeneration else { return }
                 if self.activeEngine == .nativeAVPlayer,
                    self.avPlayer.currentItem?.status != .readyToPlay {
                     self.tryNextNativeStreamOrWebKit(headers: headers, webURL: webURL, reason: "起播超时")

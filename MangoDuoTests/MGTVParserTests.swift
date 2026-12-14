@@ -177,4 +177,85 @@ final class MGTVParserTests: XCTestCase {
         XCTAssertTrue(resolved.requiresWebKitFallback)
         XCTAssertEqual(resolved.webPageURL, "https://m.mgtv.com/b/123/456.html")
     }
+
+    func testParseChannelSubGenresAndShowStoryKinds() {
+        let configJSON = """
+        {
+          "code": 200,
+          "data": {
+            "listItems": [
+              {
+                "eName": "kind",
+                "items": [
+                  { "tagId": "a1", "tagName": "全部" },
+                  { "tagId": "8", "tagName": "音乐" },
+                  { "tagId": "3075", "tagName": "推理" }
+                ]
+              }
+            ]
+          }
+        }
+        """
+        let genres = MGTVResponseParser.parseChannelSubGenres(from: Data(configJSON.utf8))
+        XCTAssertEqual(genres.count, 3)
+        XCTAssertEqual(genres[0].tagId, "a1")
+        XCTAssertEqual(genres[1].tagName, "音乐")
+        XCTAssertEqual(genres[2].tagId, "3075")
+
+        let showJSON = """
+        {
+          "data": {
+            "hitDocs": [
+              {
+                "clipId": "893106",
+                "playPartId": "24826036",
+                "title": "花儿与少年2026",
+                "subtitle": "游学文化互动直播节目",
+                "story": "跨代际游学之旅",
+                "year": "2026",
+                "kind": ["芒果出品", "真人秀", "文化"]
+              }
+            ]
+          }
+        }
+        """
+        let shows = MGTVResponseParser.parseShows(from: Data(showJSON.utf8), fallbackChannelId: "1")
+        XCTAssertEqual(shows.first?.story, "跨代际游学之旅")
+        XCTAssertEqual(shows.first?.year, "2026")
+        XCTAssertEqual(shows.first?.kinds, ["芒果出品", "真人秀", "文化"])
+    }
+
+    func testStreamSelectionResolverRespectsExplicitLock() {
+        let s4k = MGTVStreamOption(qualityName: "4K 臻彩", definitionCode: "5", url: "https://a/4k.m3u8", isDRM: false)
+        let s1080 = MGTVStreamOption(qualityName: "蓝光 1080P", definitionCode: "4", url: "https://a/1080.m3u8", isDRM: false)
+        let s720 = MGTVStreamOption(qualityName: "超清 720P", definitionCode: "3", url: "https://a/720.m3u8", isDRM: false)
+
+        let ordered = StreamSelectionResolver.orderNativeStreams(
+            from: [s4k, s1080, s720],
+            lockedQualityName: "超清 720P",
+            preferredQualityName: "蓝光 1080P"
+        )
+        XCTAssertEqual(ordered.first?.qualityName, "超清 720P")
+        XCTAssertEqual(ordered.count, 3)
+    }
+
+    @MainActor
+    func testScreenAwakeGuardReferenceCountsCleanly() {
+        var appliedStates: [Bool] = []
+        let guardObj = ScreenAwakeGuard(applyIdleTimer: { appliedStates.append($0) })
+
+        guardObj.acquire(reason: "player.active")
+        guardObj.acquire(reason: "tabletop.active")
+        XCTAssertTrue(guardObj.isKeepingAwake)
+        XCTAssertEqual(guardObj.activeReasonCount, 2)
+        XCTAssertEqual(appliedStates, [true])
+
+        guardObj.release(reason: "player.active")
+        XCTAssertTrue(guardObj.isKeepingAwake)
+        XCTAssertEqual(appliedStates, [true])
+
+        guardObj.release(reason: "tabletop.active")
+        XCTAssertFalse(guardObj.isKeepingAwake)
+        XCTAssertEqual(appliedStates, [true, false])
+    }
 }

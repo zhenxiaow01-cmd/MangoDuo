@@ -8,6 +8,7 @@ public final class MGTVDataService: ObservableObject {
     public static let shared = MGTVDataService()
 
     @Published public var channelFeeds: [String: [MGTVShow]] = [:]
+    @Published public var channelSubGenres: [String: [MGTVSubGenre]] = [:]
     @Published public var watchHistory: [MGTVWatchRecord] = []
     @Published public var episodeProgressMap: [String: Double] = [:]
     @Published public var episodePositionMap: [String: Double] = [:]
@@ -28,16 +29,51 @@ public final class MGTVDataService: ObservableObject {
         loadLocalState()
     }
 
-    public func feedKey(channelId: String, sort: MGTVFeedSort) -> String {
-        "\(channelId)-\(sort.rawValue)"
+    public func feedKey(channelId: String, sort: MGTVFeedSort, kindId: String = "a1") -> String {
+        let effectiveKind = kindId.isEmpty ? "a1" : kindId
+        return "\(channelId)-\(sort.rawValue)-\(effectiveKind)"
     }
 
-    public func shows(for channelId: String, sort: MGTVFeedSort = .hot) -> [MGTVShow] {
-        channelFeeds[feedKey(channelId: channelId, sort: sort)] ?? []
+    public func subGenres(for channelId: String) -> [MGTVSubGenre] {
+        channelSubGenres[channelId] ?? [.all]
     }
 
-    public func loadChannel(_ channelId: String, sort: MGTVFeedSort = .hot, page: Int = 1, forceRefresh: Bool = false) async {
-        let key = feedKey(channelId: channelId, sort: sort)
+    public func loadSubGenresIfNeeded(for channelId: String) async {
+        guard channelId != "1000" else { return }
+        if let existing = channelSubGenres[channelId], existing.count > 1 {
+            return
+        }
+        if let loaded = try? await api.fetchChannelSubGenres(channelId: channelId), !loaded.isEmpty {
+            channelSubGenres[channelId] = loaded
+        }
+    }
+
+    public func shows(for channelId: String, sort: MGTVFeedSort = .hot, kindId: String = "a1") -> [MGTVShow] {
+        channelFeeds[feedKey(channelId: channelId, sort: sort, kindId: kindId)] ?? []
+    }
+
+    /// Returns same-channel related recommendations for the Single-Movie Cinema Detail card.
+    public func relatedShows(for show: MGTVShow, limit: Int = 6) -> [MGTVShow] {
+        let preferredPool = shows(for: show.channelId, sort: .hot)
+        let fallbackPool = channelFeeds.values.flatMap { $0 }
+        var seen: Set<String> = [show.clipId]
+        var result: [MGTVShow] = []
+        for candidate in (preferredPool + fallbackPool) {
+            guard !candidate.clipId.isEmpty, seen.insert(candidate.clipId).inserted else { continue }
+            result.append(candidate)
+            if result.count >= limit { break }
+        }
+        return result
+    }
+
+    public func loadChannel(
+        _ channelId: String,
+        sort: MGTVFeedSort = .hot,
+        kindId: String = "a1",
+        page: Int = 1,
+        forceRefresh: Bool = false
+    ) async {
+        let key = feedKey(channelId: channelId, sort: sort, kindId: kindId)
         if !forceRefresh, page == 1, let cached = channelFeeds[key], !cached.isEmpty {
             return
         }
@@ -46,7 +82,7 @@ public final class MGTVDataService: ObservableObject {
         defer { isLoadingChannel = false }
 
         do {
-            let parsed = try await api.fetchChannelFeed(channelId: channelId, sort: sort, page: page)
+            let parsed = try await api.fetchChannelFeed(channelId: channelId, sort: sort, kindId: kindId, page: page)
             if page == 1 {
                 channelFeeds[key] = parsed.isEmpty ? Self.fallbackFeaturedShows(channelId: channelId) : parsed
             } else {

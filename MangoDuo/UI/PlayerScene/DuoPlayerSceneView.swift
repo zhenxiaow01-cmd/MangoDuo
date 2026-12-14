@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// Master iPhone Duo adaptive player scene:
 /// - Unfolded Landscape: Left ~62% Cinema Player + Right ~38% Liquid Glass Panel (with trailing Duo status ring clearance)
@@ -119,8 +120,29 @@ public struct DuoPlayerSceneView: View {
                     isLocked: isGestureLocked,
                     onTapWhileLocked: {
                         revealUnlockHintBriefly()
+                    },
+                    onEdgeSwipeBack: {
+                        session.minimizeToMiniPlayer()
                     }
                 )
+            }
+
+            // TV-style minimal floating clock & battery pill when HUD is hidden (avoids Duo right status ring)
+            if preferences.showFloatingClock
+                && !isGestureLocked
+                && (!showControls || session.isCleanScreen)
+                && session.activeEngine == .nativeAVPlayer {
+                VStack {
+                    HStack {
+                        PlayerFloatingClockPill()
+                            .padding(.leading, 14)
+                            .padding(.top, max(layout.topOcclusionInset + 8, 12))
+                        Spacer()
+                    }
+                    Spacer()
+                }
+                .allowsHitTesting(false)
+                .transition(.opacity)
             }
 
             // Locked screen anti-mistouch pill (double-tap to unlock)
@@ -161,17 +183,24 @@ public struct DuoPlayerSceneView: View {
                                 .font(.callout.weight(.semibold))
                                 .foregroundStyle(.white)
                                 .padding(10)
-                                .background(.ultraThinMaterial, in: Circle())
-                                .overlay(Circle().strokeBorder(.white.opacity(0.18), lineWidth: 0.8))
+                                .background(Color.black.opacity(0.52), in: Circle())
+                                .overlay(Circle().strokeBorder(.white.opacity(0.22), lineWidth: 0.8))
                         }
                         .padding(.top, max(layout.topOcclusionInset + 8, 16))
                         .padding(.trailing, isFullScreenExpanded ? 74 : 16)
                     }
                     Spacer()
                 }
-            } else if showControls || session.activeEngine == .webKitFallback {
-                playerChromeOverlay
             }
+
+            // MarcoMovie v0.8.12 inspired zero-drop HUD:
+            // Keep chrome mounted and toggle opacity + hit-testing without rebuilding the control tree
+            // or spawning 10+ nested real-time backdrop blur layers on every tap.
+            let isChromeVisible = !isGestureLocked && !session.isCleanScreen && (showControls || session.activeEngine == .webKitFallback)
+            playerChromeOverlay(isVisible: isChromeVisible)
+                .opacity(isChromeVisible ? 1 : 0)
+                .allowsHitTesting(isChromeVisible)
+                .animation(.easeInOut(duration: 0.2), value: isChromeVisible)
 
             // Netflix-style "跳过片头" floating glass pill
             if !isGestureLocked && !session.isCleanScreen && session.showSkipIntroPill && session.activeEngine == .nativeAVPlayer {
@@ -283,7 +312,7 @@ public struct DuoPlayerSceneView: View {
         }
     }
 
-    private var playerChromeOverlay: some View {
+    private func playerChromeOverlay(isVisible: Bool) -> some View {
         let topTrailingPadding: CGFloat = (isFullScreenExpanded && layout.posture == .innerLandscapeSplit) ? 74 : 14
 
         return VStack(spacing: 0) {
@@ -292,13 +321,13 @@ public struct DuoPlayerSceneView: View {
                 Button {
                     session.minimizeToMiniPlayer()
                 } label: {
-                    glassIconButton("chevron.down")
+                    lightweightIconButton("chevron.down")
                 }
 
                 Button {
                     session.dismissPlayer(keepAudioInBackground: preferences.backgroundAudioEnabled)
                 } label: {
-                    glassIconButton("xmark")
+                    lightweightIconButton("xmark")
                 }
 
                 VStack(alignment: .leading, spacing: 2) {
@@ -319,13 +348,14 @@ public struct DuoPlayerSceneView: View {
 
                 if session.activeEngine == .nativeAVPlayer {
                     AirPlayRoutePickerButton()
-                        .frame(width: 30, height: 30)
-                        .background(.ultraThinMaterial, in: Circle())
+                        .frame(width: 32, height: 32)
+                        .background(Color.black.opacity(0.46), in: Circle())
+                        .overlay(Circle().strokeBorder(.white.opacity(0.2), lineWidth: 0.8))
 
                     Button {
                         session.togglePictureInPicture()
                     } label: {
-                        glassIconButton("pip.enter")
+                        lightweightIconButton("pip.enter")
                     }
                 }
 
@@ -336,13 +366,13 @@ public struct DuoPlayerSceneView: View {
                     }
                     revealUnlockHintBriefly()
                 } label: {
-                    glassIconButton("lock.open")
+                    lightweightIconButton("lock.open")
                 }
 
                 Button {
                     withAnimation { session.isCleanScreen.toggle() }
                 } label: {
-                    glassIconButton("eye.slash")
+                    lightweightIconButton("eye.slash")
                 }
 
                 Button {
@@ -350,7 +380,7 @@ public struct DuoPlayerSceneView: View {
                         isFullScreenExpanded.toggle()
                     }
                 } label: {
-                    glassIconButton(isFullScreenExpanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                    lightweightIconButton(isFullScreenExpanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
                 }
             }
             .padding(.leading, 14)
@@ -363,8 +393,8 @@ public struct DuoPlayerSceneView: View {
 
             Spacer()
 
-            // Bottom transport bar (hidden in tabletop mode since controls live on lower OLED deck!)
-            if !layout.posture.isHalfFolded && session.activeEngine == .nativeAVPlayer {
+            // Bottom transport bar (hidden in tabletop mode; visibility-gated so hidden HUD does zero scrub work)
+            if isVisible && !layout.posture.isHalfFolded && session.activeEngine == .nativeAVPlayer {
                 let shownTime = isDraggingSlider ? sliderPreviewTime : session.currentTime
                 let progressRatio = session.duration > 1 ? min(max(shownTime / session.duration, 0), 1) : 0
 
@@ -446,8 +476,8 @@ public struct DuoPlayerSceneView: View {
                                     .foregroundStyle(.orange)
                                     .padding(.horizontal, 9)
                                     .padding(.vertical, 5)
-                                    .background(.ultraThinMaterial, in: Capsule())
-                                    .overlay(Capsule().strokeBorder(.orange.opacity(0.45), lineWidth: 0.8))
+                                    .background(Color.black.opacity(0.52), in: Capsule())
+                                    .overlay(Capsule().strokeBorder(.orange.opacity(0.55), lineWidth: 0.8))
                             }
                         }
 
@@ -463,8 +493,8 @@ public struct DuoPlayerSceneView: View {
                                 .foregroundStyle(.white)
                                 .padding(.horizontal, 9)
                                 .padding(.vertical, 5)
-                                .background(.ultraThinMaterial, in: Capsule())
-                                .overlay(Capsule().strokeBorder(.white.opacity(0.16), lineWidth: 0.7))
+                                .background(Color.black.opacity(0.52), in: Capsule())
+                                .overlay(Capsule().strokeBorder(.white.opacity(0.22), lineWidth: 0.7))
                         }
 
                         Button {
@@ -475,8 +505,8 @@ public struct DuoPlayerSceneView: View {
                                 .foregroundStyle(preferences.danmakuEnabled ? .orange : .white.opacity(0.75))
                                 .padding(.horizontal, 9)
                                 .padding(.vertical, 5)
-                                .background(.ultraThinMaterial, in: Capsule())
-                                .overlay(Capsule().strokeBorder(.white.opacity(0.16), lineWidth: 0.7))
+                                .background(Color.black.opacity(0.52), in: Capsule())
+                                .overlay(Capsule().strokeBorder(.white.opacity(0.22), lineWidth: 0.7))
                         }
                     }
                 }
@@ -491,13 +521,13 @@ public struct DuoPlayerSceneView: View {
         }
     }
 
-    private func glassIconButton(_ systemName: String) -> some View {
+    private func lightweightIconButton(_ systemName: String) -> some View {
         Image(systemName: systemName)
             .font(.footnote.weight(.semibold))
             .foregroundStyle(.white)
             .frame(width: 32, height: 32)
-            .background(.ultraThinMaterial, in: Circle())
-            .overlay(Circle().strokeBorder(.white.opacity(0.16), lineWidth: 0.8))
+            .background(Color.black.opacity(0.46), in: Circle())
+            .overlay(Circle().strokeBorder(.white.opacity(0.2), lineWidth: 0.8))
     }
 
     @ViewBuilder
@@ -515,11 +545,14 @@ public struct DuoPlayerSceneView: View {
                 }
             }()
 
+            let isSingleMovie = session.isSingleMoviePresentation
+
             VStack(spacing: 0) {
                 HStack(spacing: 10) {
                     Picker("", selection: $selectedPanelTab) {
                         ForEach(SidePanelTab.allCases, id: \.self) { tab in
-                            Text(tab.rawValue).tag(tab)
+                            let label = (tab == .episodes && isSingleMovie) ? "影院详情" : tab.rawValue
+                            Text(label).tag(tab)
                         }
                     }
                     .pickerStyle(.segmented)
@@ -556,8 +589,13 @@ public struct DuoPlayerSceneView: View {
 
                 switch selectedPanelTab {
                 case .episodes:
-                    EpisodeGridPanel(session: session, layoutStyle: epStyle)
-                        .padding(.trailing, trailingGap)
+                    if isSingleMovie, let show = session.activeShow {
+                        cinemaMovieDetailPanel(show: show)
+                            .padding(.trailing, trailingGap)
+                    } else {
+                        EpisodeGridPanel(session: session, layoutStyle: epStyle)
+                            .padding(.trailing, trailingGap)
+                    }
                 case .comments:
                     CommentListPanel(session: session)
                         .padding(.trailing, trailingGap)
@@ -567,6 +605,141 @@ public struct DuoPlayerSceneView: View {
                 }
             }
             .background(Color(uiColor: .systemBackground))
+        }
+    }
+
+    /// MarcoMovie v0.8.10 inspired Single-Movie Cinema Detail card replacing redundant 1-tile episode grids.
+    private func cinemaMovieDetailPanel(show: MGTVShow) -> some View {
+        let related = dataService.relatedShows(for: show, limit: 6)
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                HStack(alignment: .top, spacing: 14) {
+                    CachedMGTVImage(urlString: show.coverURL) {
+                        Color.orange.opacity(0.18)
+                    }
+                    .frame(width: 96, height: 132)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(.white.opacity(0.14), lineWidth: 0.8)
+                    )
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(show.title)
+                            .font(.headline.weight(.bold))
+                            .lineLimit(2)
+
+                        HStack(spacing: 6) {
+                            if !show.year.isEmpty {
+                                Text(show.year)
+                                    .font(.caption2.weight(.semibold))
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 3)
+                                    .background(.secondary.opacity(0.16), in: Capsule())
+                            }
+                            if !show.badgeText.isEmpty {
+                                Text(show.badgeText)
+                                    .font(.caption2.weight(.bold))
+                                    .foregroundStyle(.black)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 3)
+                                    .background(Color.orange, in: Capsule())
+                            }
+                            if !show.score.isEmpty && show.score != "0" && show.score != "0.0" {
+                                Label(show.score, systemImage: "star.fill")
+                                    .font(.caption2.weight(.bold))
+                                    .foregroundStyle(.orange)
+                            }
+                        }
+
+                        if !show.kinds.isEmpty {
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 5) {
+                                    ForEach(show.kinds.prefix(4), id: \.self) { tag in
+                                        Text(tag)
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                            .padding(.horizontal, 7)
+                                            .padding(.vertical, 2.5)
+                                            .background(.secondary.opacity(0.12), in: Capsule())
+                                    }
+                                }
+                            }
+                        }
+
+                        if !show.subtitle.isEmpty {
+                            Text(show.subtitle)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(2)
+                        }
+                    }
+                }
+
+                if !show.story.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("剧情简介")
+                            .font(.subheadline.weight(.bold))
+                        Text(show.story)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineSpacing(3)
+                    }
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+
+                if let streams = session.resolvedPlayback?.streams, !streams.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("快速切换画质")
+                            .font(.subheadline.weight(.bold))
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(streams) { stream in
+                                    let isSelected = session.selectedStream?.id == stream.id
+                                    Button {
+                                        session.switchQuality(stream)
+                                    } label: {
+                                        Text(stream.isVIPLocked ? "\(stream.qualityName) · VIP" : stream.qualityName)
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(isSelected ? Color.black : (stream.isVIPLocked ? Color.secondary : Color.primary))
+                                            .padding(.horizontal, 12)
+                                            .padding(.vertical, 7)
+                                            .background(
+                                                isSelected ? Color.orange : Color.secondary.opacity(0.14),
+                                                in: Capsule()
+                                            )
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if !related.isEmpty {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("相关推荐")
+                            .font(.subheadline.weight(.bold))
+                        let cols = [
+                            GridItem(.flexible(), spacing: 10),
+                            GridItem(.flexible(), spacing: 10)
+                        ]
+                        LazyVGrid(columns: cols, spacing: 12) {
+                            ForEach(related) { item in
+                                Button {
+                                    session.openShow(item)
+                                } label: {
+                                    PosterCardView(show: item)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(14)
         }
     }
 
@@ -729,6 +902,54 @@ public struct DuoPlayerSceneView: View {
                 }
             }
             .padding(14)
+        }
+    }
+}
+
+/// Minimal TV-style floating time & battery pill rendered on a low-power 30s schedule
+/// so full-screen binge watchers can glance at time/battery without leaving playback.
+private struct PlayerFloatingClockPill: View {
+    private static let formatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm"
+        return f
+    }()
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 30)) { context in
+            let level = UIDevice.current.batteryLevel
+            HStack(spacing: 6) {
+                Text(Self.formatter.string(from: context.date))
+                    .font(.caption2.monospacedDigit().weight(.semibold))
+                if level >= 0 {
+                    let pct = Int((level * 100).rounded())
+                    HStack(spacing: 2) {
+                        Image(systemName: batteryIconName(for: level))
+                            .font(.system(size: 10, weight: .semibold))
+                        Text("\(pct)%")
+                            .font(.caption2.monospacedDigit().weight(.medium))
+                    }
+                    .foregroundStyle(pct <= 20 ? Color.orange : Color.white.opacity(0.82))
+                }
+            }
+            .foregroundStyle(.white.opacity(0.88))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(Color.black.opacity(0.42), in: Capsule())
+            .overlay(Capsule().strokeBorder(.white.opacity(0.14), lineWidth: 0.6))
+        }
+        .onAppear {
+            UIDevice.current.isBatteryMonitoringEnabled = true
+        }
+    }
+
+    private func batteryIconName(for level: Float) -> String {
+        switch level {
+        case 0.85...: return "battery.100"
+        case 0.60...: return "battery.75"
+        case 0.35...: return "battery.50"
+        case 0.15...: return "battery.25"
+        default: return "battery.0"
         }
     }
 }

@@ -51,12 +51,20 @@ public final class MGTVImageCache {
 
 public struct CachedMGTVImage<Placeholder: View>: View {
     public let urlString: String
+    /// When true, uses MarcoMovie-inspired upper-third safe cinematic framing so variety show faces
+    /// and top title art are never sliced off in widescreen Hero banners.
+    public let upperThirdCrop: Bool
     @ViewBuilder public let placeholder: () -> Placeholder
 
     @State private var loadedImage: UIImage? = nil
 
-    public init(urlString: String, @ViewBuilder placeholder: @escaping () -> Placeholder) {
+    public init(
+        urlString: String,
+        upperThirdCrop: Bool = false,
+        @ViewBuilder placeholder: @escaping () -> Placeholder
+    ) {
         self.urlString = urlString
+        self.upperThirdCrop = upperThirdCrop
         self.placeholder = placeholder
         _loadedImage = State(initialValue: MGTVImageCache.shared.image(for: urlString))
     }
@@ -64,9 +72,30 @@ public struct CachedMGTVImage<Placeholder: View>: View {
     public var body: some View {
         Group {
             if let img = loadedImage {
-                Image(uiImage: img)
-                    .resizable()
-                    .scaledToFill()
+                if upperThirdCrop {
+                    GeometryReader { geo in
+                        let imgSize = img.size
+                        let scale = max(
+                            geo.size.width / max(imgSize.width, 1),
+                            geo.size.height / max(imgSize.height, 1)
+                        )
+                        let scaledH = imgSize.height * scale
+                        let excessH = max(0, scaledH - geo.size.height)
+                        // Position the viewport at ~26% from top instead of 50% center to preserve heads/titles.
+                        let yOffset = (excessH * 0.5) - (excessH * 0.26)
+
+                        Image(uiImage: img)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(width: geo.size.width, height: geo.size.height)
+                            .offset(y: yOffset)
+                            .clipped()
+                    }
+                } else {
+                    Image(uiImage: img)
+                        .resizable()
+                        .scaledToFill()
+                }
             } else {
                 placeholder()
             }

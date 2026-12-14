@@ -41,6 +41,19 @@ public struct MGTVChannel: Identifiable, Hashable, Codable, Sendable {
     ]
 }
 
+public struct MGTVSubGenre: Identifiable, Hashable, Codable, Sendable {
+    public var id: String { tagId }
+    public let tagId: String
+    public let tagName: String
+
+    public static let all = MGTVSubGenre(tagId: "a1", tagName: "全部")
+
+    public init(tagId: String, tagName: String) {
+        self.tagId = tagId
+        self.tagName = tagName
+    }
+}
+
 public struct MGTVShow: Identifiable, Hashable, Codable, Sendable {
     public var id: String { "\(clipId)-\(videoId)" }
     public let clipId: String
@@ -53,6 +66,9 @@ public struct MGTVShow: Identifiable, Hashable, Codable, Sendable {
     public let score: String
     public let updateInfo: String
     public let channelId: String
+    public let story: String
+    public let year: String
+    public let kinds: [String]
 
     public init(
         clipId: String,
@@ -64,7 +80,10 @@ public struct MGTVShow: Identifiable, Hashable, Codable, Sendable {
         badgeText: String,
         score: String,
         updateInfo: String,
-        channelId: String
+        channelId: String,
+        story: String = "",
+        year: String = "",
+        kinds: [String] = []
     ) {
         self.clipId = clipId
         self.videoId = videoId
@@ -76,6 +95,9 @@ public struct MGTVShow: Identifiable, Hashable, Codable, Sendable {
         self.score = score
         self.updateInfo = updateInfo
         self.channelId = channelId
+        self.story = story
+        self.year = year
+        self.kinds = kinds
     }
 
     public var webURL: URL? {
@@ -281,6 +303,12 @@ public enum MGTVResponseParser {
 
             let badge = extractCornerText(dict["rightCorner"] ?? dict["badgeText"] ?? dict["cornerTitle"])
             let subtitle = stringValue(dict["subtitle"] ?? dict["subTitle"] ?? dict["story"] ?? dict["desc"])
+            let story = stringValue(dict["story"] ?? dict["desc"] ?? dict["intro"])
+            let year = stringValue(dict["year"])
+            let kinds: [String] = (dict["kind"] as? [Any])?.compactMap { item in
+                let s = stringValue(item).trimmingCharacters(in: .whitespacesAndNewlines)
+                return s.isEmpty ? nil : s
+            } ?? []
 
             return MGTVShow(
                 clipId: clipId,
@@ -292,9 +320,43 @@ public enum MGTVResponseParser {
                 badgeText: badge,
                 score: stringValue(dict["score"]),
                 updateInfo: stringValue(dict["updateInfo"] ?? dict["update_info"] ?? dict["time"]),
-                channelId: stringValue(dict["channelId"]).isEmpty ? fallbackChannelId : stringValue(dict["channelId"])
+                channelId: stringValue(dict["channelId"]).isEmpty ? fallbackChannelId : stringValue(dict["channelId"]),
+                story: story,
+                year: year,
+                kinds: kinds
             )
         }
+    }
+
+    /// Parses `https://pianku.api.mgtv.com/rider/config/channel/v1?channelId=...` into live channel sub-genres (`kind`).
+    public static func parseChannelSubGenres(from jsonData: Data) -> [MGTVSubGenre] {
+        guard let root = try? JSONSerialization.jsonObject(with: jsonData) as? [String: Any],
+              let data = root["data"] as? [String: Any],
+              let listItems = data["listItems"] as? [[String: Any]] else {
+            return [.all]
+        }
+
+        guard let kindSection = listItems.first(where: { stringValue($0["eName"]) == "kind" }),
+              let rawItems = kindSection["items"] as? [[String: Any]] else {
+            return [.all]
+        }
+
+        var result: [MGTVSubGenre] = []
+        var seen: Set<String> = []
+        for item in rawItems {
+            let tagId = stringValue(item["tagId"]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let tagName = stringValue(item["tagName"]).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !tagId.isEmpty, !tagName.isEmpty, seen.insert(tagId).inserted else { continue }
+            result.append(MGTVSubGenre(tagId: tagId, tagName: tagName))
+        }
+
+        if result.isEmpty {
+            return [.all]
+        }
+        if !result.contains(where: { $0.tagId == "a1" }) {
+            result.insert(.all, at: 0)
+        }
+        return result
     }
 
     /// Parses `https://mobileso.bz.mgtv.com/pc/suggest/v1?q=...` into playable MGTVShow items.
