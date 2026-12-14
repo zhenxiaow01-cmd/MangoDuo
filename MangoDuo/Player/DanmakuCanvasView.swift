@@ -188,6 +188,12 @@ final class CoreAnimationDanmakuHostView: UIView {
         } else if isPlaying && !isLayerPaused {
             let targetSpeed = Float(self.playbackRate)
             if abs(layer.speed - targetSpeed) > 0.05 {
+                // Anchor CAMediaTiming before updating `layer.speed` so active bullets smoothly
+                // change velocity instead of teleporting backward/forward.
+                let now = CACurrentMediaTime()
+                let currentLocalTime = layer.convertTime(now, from: nil)
+                layer.beginTime = now
+                layer.timeOffset = currentLocalTime
                 layer.speed = targetSpeed
             }
         }

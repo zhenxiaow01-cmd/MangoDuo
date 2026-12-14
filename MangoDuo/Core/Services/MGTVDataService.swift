@@ -10,6 +10,7 @@ public final class MGTVDataService: ObservableObject {
     @Published public var channelFeeds: [String: [MGTVShow]] = [:]
     @Published public var watchHistory: [MGTVWatchRecord] = []
     @Published public var episodeProgressMap: [String: Double] = [:]
+    @Published public var episodePositionMap: [String: Double] = [:]
     @Published public var favorites: [MGTVShow] = []
     @Published public var searchHistory: [String] = []
     @Published public var isLoadingChannel: Bool = false
@@ -18,6 +19,7 @@ public final class MGTVDataService: ObservableObject {
     private let api: MGTVNativeAPI
     private let historyKey = "md.watchHistory.v1"
     private let episodeProgressKey = "md.episodeProgress.v1"
+    private let episodePositionKey = "md.episodePosition.v1"
     private let favoritesKey = "md.favorites.v1"
     private let searchKey = "md.searchHistory.v1"
 
@@ -121,12 +123,24 @@ public final class MGTVDataService: ObservableObject {
         }
         if !record.videoId.isEmpty && record.durationSeconds > 1 {
             episodeProgressMap[record.videoId] = record.progressFraction
+            episodePositionMap[record.videoId] = record.positionSeconds
         }
         persistLocalState()
     }
 
     public func progressFraction(forVideoId videoId: String) -> Double {
         episodeProgressMap[videoId] ?? 0
+    }
+
+    public func resumePosition(forVideoId videoId: String) -> Double {
+        let frac = episodeProgressMap[videoId] ?? 0
+        guard frac > 0.03 && frac < 0.95 else { return 0 }
+        return episodePositionMap[videoId] ?? 0
+    }
+
+    public func lastWatchedRecord(forClipId clipId: String) -> MGTVWatchRecord? {
+        guard !clipId.isEmpty else { return nil }
+        return watchHistory.first(where: { $0.clipId == clipId })
     }
 
     public func toggleFavorite(_ show: MGTVShow) {
@@ -164,6 +178,9 @@ public final class MGTVDataService: ObservableObject {
         if let d = ud.data(forKey: episodeProgressKey), let map = try? JSONDecoder().decode([String: Double].self, from: d) {
             episodeProgressMap = map
         }
+        if let d = ud.data(forKey: episodePositionKey), let map = try? JSONDecoder().decode([String: Double].self, from: d) {
+            episodePositionMap = map
+        }
         if let d = ud.data(forKey: favoritesKey), let items = try? JSONDecoder().decode([MGTVShow].self, from: d) {
             favorites = items
         }
@@ -174,6 +191,7 @@ public final class MGTVDataService: ObservableObject {
         let ud = UserDefaults.standard
         if let d = try? JSONEncoder().encode(watchHistory) { ud.set(d, forKey: historyKey) }
         if let d = try? JSONEncoder().encode(episodeProgressMap) { ud.set(d, forKey: episodeProgressKey) }
+        if let d = try? JSONEncoder().encode(episodePositionMap) { ud.set(d, forKey: episodePositionKey) }
         if let d = try? JSONEncoder().encode(favorites) { ud.set(d, forKey: favoritesKey) }
         ud.set(searchHistory, forKey: searchKey)
     }

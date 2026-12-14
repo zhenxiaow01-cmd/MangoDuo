@@ -366,7 +366,28 @@ public struct DuoPlayerSceneView: View {
             // Bottom transport bar (hidden in tabletop mode since controls live on lower OLED deck!)
             if !layout.posture.isHalfFolded && session.activeEngine == .nativeAVPlayer {
                 let shownTime = isDraggingSlider ? sliderPreviewTime : session.currentTime
+                let progressRatio = session.duration > 1 ? min(max(shownTime / session.duration, 0), 1) : 0
+
                 VStack(spacing: 4) {
+                    // Floating 16:9 live video thumbnail preview tracking the user's scrub position!
+                    if isDraggingSlider {
+                        GeometryReader { barGeo in
+                            let previewW: CGFloat = 168
+                            let halfW = previewW / 2
+                            let rawX = barGeo.size.width * progressRatio
+                            let clampedX = min(max(halfW, rawX), max(halfW, barGeo.size.width - halfW))
+                            ScrubThumbnailPreviewView(
+                                previewPlayer: session.scrubPreviewPlayer,
+                                isPreviewReady: session.isScrubPreviewReady,
+                                previewSeconds: sliderPreviewTime,
+                                duration: session.duration
+                            )
+                            .position(x: clampedX, y: 62)
+                        }
+                        .frame(height: 124)
+                        .transition(.opacity)
+                    }
+
                     TapSeekProgressBar(
                         currentTime: shownTime,
                         duration: session.duration,
@@ -376,6 +397,7 @@ public struct DuoPlayerSceneView: View {
                             sliderPreviewTime = preview
                             if scrubbing {
                                 autoHideTask?.cancel()
+                                session.seekScrubPreview(to: preview)
                             } else {
                                 scheduleControlsAutoHide()
                             }
@@ -652,6 +674,33 @@ public struct DuoPlayerSceneView: View {
                     }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 6)
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 10))
+                    HStack {
+                        Text("睡眠定时关闭")
+                            .font(.subheadline)
+                        Spacer()
+                        Menu {
+                            ForEach(SleepTimerOption.allOptions, id: \.self) { opt in
+                                Button {
+                                    session.setSleepTimer(opt)
+                                } label: {
+                                    Text(session.sleepTimerOption == opt ? "\(opt.title) ✓" : opt.title)
+                                }
+                            }
+                        } label: {
+                            let labelText: String = {
+                                if let sec = session.sleepTimerRemainingSeconds {
+                                    return "剩余 \(sec / 60):\(String(format: "%02d", sec % 60))"
+                                }
+                                return session.sleepTimerOption.title
+                            }()
+                            Text(labelText)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(session.sleepTimerOption == .off ? .secondary : .orange)
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
                     .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 10))
                 }
 

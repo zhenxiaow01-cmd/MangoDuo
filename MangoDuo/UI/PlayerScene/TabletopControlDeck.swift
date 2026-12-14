@@ -3,8 +3,8 @@ import UIKit
 
 /// Premium OLED-friendly lower-half tabletop control surface rendered strictly BELOW
 /// iPhone Duo's physical horizontal fold crease when `hinge.status == .partiallyOpen`.
-/// Features a large thumb-friendly gesture trackpad with haptic feedback so the user
-/// can scrub, skip ±15s, switch VIP quality/speed, or browse episodes without touching the upper screen.
+/// Separates the upper gesture trackpad from the lower tap-to-seek bar to eliminate gesture conflicts,
+/// displays real-time scrub thumbnail previews, and includes Sleep Timer & Mute controls.
 public struct TabletopControlDeck: View {
     @ObservedObject var session: PlaybackSessionStore
     @ObservedObject var preferences: PlayerUserPreferences
@@ -28,7 +28,6 @@ public struct TabletopControlDeck: View {
 
     public var body: some View {
         VStack(spacing: 0) {
-            // Compact OLED top strip
             HStack(spacing: 12) {
                 HStack(spacing: 5) {
                     Circle()
@@ -77,14 +76,45 @@ public struct TabletopControlDeck: View {
     }
 
     private var controlsDeckBody: some View {
-        VStack(spacing: 10) {
-            // Large gesture trackpad + transport cluster side by side on wide tabletop canvas
-            HStack(spacing: 14) {
-                trackpadSurface
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+        let shownTime = isTrackpadScrubbing ? scrubTargetTime : session.currentTime
 
-                // Right-side tactile transport buttons
-                VStack(spacing: 12) {
+        return VStack(spacing: 8) {
+            // Left: dedicated gesture trackpad + isolated seek bar below; Right: tactile transport cluster
+            HStack(spacing: 14) {
+                VStack(spacing: 8) {
+                    trackpadSurface
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                    // Isolated tap-anywhere-to-seek bar outside the trackpad DragGesture (zero conflict!)
+                    VStack(spacing: 2) {
+                        TapSeekProgressBar(
+                            currentTime: shownTime,
+                            duration: session.duration,
+                            trackHeight: 6,
+                            onScrubbingChanged: { scrubbing, preview in
+                                isTrackpadScrubbing = scrubbing
+                                if scrubbing {
+                                    scrubBaseTime = session.currentTime
+                                    scrubTargetTime = preview
+                                    session.seekScrubPreview(to: preview)
+                                }
+                            },
+                            onCommitSeek: { target in
+                                session.seek(to: target)
+                            }
+                        )
+                        HStack {
+                            Text(PlayerGestureOverlay.formatTime(shownTime))
+                            Spacer()
+                            Text(PlayerGestureOverlay.formatTime(session.duration))
+                        }
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.white.opacity(0.65))
+                    }
+                    .padding(.horizontal, 6)
+                }
+
+                VStack(spacing: 10) {
                     Button {
                         impactHaptic.impactOccurred()
                         session.togglePlayPause()
@@ -92,19 +122,19 @@ public struct TabletopControlDeck: View {
                         Image(systemName: session.isPlaying ? "pause.fill" : "play.fill")
                             .font(.title2.weight(.bold))
                             .foregroundStyle(.black)
-                            .frame(width: 64, height: 64)
+                            .frame(width: 60, height: 60)
                             .background(Color.orange.gradient, in: Circle())
                     }
                     .buttonStyle(.plain)
 
-                    HStack(spacing: 10) {
+                    HStack(spacing: 8) {
                         Button {
                             triggerJump(-15)
                         } label: {
                             Image(systemName: "gobackward.15")
                                 .font(.callout.weight(.semibold))
                                 .foregroundStyle(.white)
-                                .frame(width: 44, height: 38)
+                                .frame(width: 44, height: 36)
                                 .background(.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 10))
                         }
                         .buttonStyle(.plain)
@@ -115,7 +145,7 @@ public struct TabletopControlDeck: View {
                             Image(systemName: "goforward.15")
                                 .font(.callout.weight(.semibold))
                                 .foregroundStyle(.white)
-                                .frame(width: 44, height: 38)
+                                .frame(width: 44, height: 36)
                                 .background(.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 10))
                         }
                         .buttonStyle(.plain)
@@ -128,7 +158,7 @@ public struct TabletopControlDeck: View {
                         Label("下一集", systemImage: "forward.end.fill")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.white)
-                            .frame(width: 98, height: 34)
+                            .frame(width: 96, height: 32)
                             .background(.white.opacity(0.1), in: Capsule())
                     }
                     .buttonStyle(.plain)
@@ -137,11 +167,23 @@ public struct TabletopControlDeck: View {
             }
             .frame(maxHeight: .infinity)
 
-            // Bottom quick-action Liquid Glass pills (Quality, Speed, Danmaku, Ambient, PiP, Engine)
+            // Bottom quick-action Liquid Glass pills
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     qualityMenuPill
                     speedMenuPill
+                    sleepTimerMenuPill
+
+                    Button {
+                        impactHaptic.impactOccurred()
+                        session.toggleMute()
+                    } label: {
+                        deckPill(
+                            title: session.isMuted ? "已静音" : "静音",
+                            icon: session.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill",
+                            highlighted: session.isMuted
+                        )
+                    }
 
                     Button {
                         impactHaptic.impactOccurred()
@@ -194,10 +236,7 @@ public struct TabletopControlDeck: View {
     }
 
     private var trackpadSurface: some View {
-        let shownTime = isTrackpadScrubbing ? scrubTargetTime : session.currentTime
-        let progress = session.duration > 1 ? min(max(shownTime / session.duration, 0), 1) : 0
-
-        return GeometryReader { geo in
+        GeometryReader { geo in
             ZStack {
                 RoundedRectangle(cornerRadius: 18, style: .continuous)
                     .fill(Color.white.opacity(0.06))
@@ -209,55 +248,30 @@ public struct TabletopControlDeck: View {
                             )
                     )
 
-                VStack(spacing: 8) {
-                    if let feedback = jumpFeedbackText {
-                        Text(feedback)
-                            .font(.headline.weight(.bold))
-                            .foregroundStyle(.orange)
-                    } else if isTrackpadScrubbing {
-                        let delta = Int((scrubTargetTime - scrubBaseTime).rounded())
-                        let sign = delta >= 0 ? "+" : ""
-                        Text("\(PlayerGestureOverlay.formatTime(scrubTargetTime))  (\(sign)\(delta)s)")
-                            .font(.title3.monospacedDigit().weight(.bold))
-                            .foregroundStyle(.orange)
-                    } else {
+                if isTrackpadScrubbing {
+                    ScrubThumbnailPreviewView(
+                        previewPlayer: session.scrubPreviewPlayer,
+                        isPreviewReady: session.isScrubPreviewReady,
+                        previewSeconds: scrubTargetTime,
+                        duration: session.duration,
+                        deltaSeconds: scrubTargetTime - scrubBaseTime
+                    )
+                } else if let feedback = jumpFeedbackText {
+                    Text(feedback)
+                        .font(.headline.weight(.bold))
+                        .foregroundStyle(.orange)
+                } else {
+                    VStack(spacing: 6) {
                         Text(session.currentEpisode?.displayTitle ?? session.activeShow?.title ?? "触控板")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.white.opacity(0.92))
                             .lineLimit(1)
                             .padding(.horizontal, 14)
 
-                        Text("左右滑动精调进度 · 双击两侧 ±15秒 · 双击中间暂停")
+                        Text("左右滑动看小窗预览 · 双击两侧 ±15秒 · 双击中间暂停")
                             .font(.caption2)
                             .foregroundStyle(.white.opacity(0.45))
                     }
-
-                    // Tap-anywhere-to-seek progress track on the tabletop deck
-                    VStack(spacing: 2) {
-                        TapSeekProgressBar(
-                            currentTime: shownTime,
-                            duration: session.duration,
-                            trackHeight: 6,
-                            onScrubbingChanged: { scrubbing, preview in
-                                isTrackpadScrubbing = scrubbing
-                                if scrubbing {
-                                    scrubBaseTime = session.currentTime
-                                    scrubTargetTime = preview
-                                }
-                            },
-                            onCommitSeek: { target in
-                                session.seek(to: target)
-                            }
-                        )
-                        HStack {
-                            Text(PlayerGestureOverlay.formatTime(shownTime))
-                            Spacer()
-                            Text(PlayerGestureOverlay.formatTime(session.duration))
-                        }
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(.white.opacity(0.65))
-                    }
-                    .padding(.horizontal, 18)
                 }
             }
             .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
@@ -273,6 +287,7 @@ public struct TabletopControlDeck: View {
                         let delta = Double(value.translation.width) * 0.42
                         let maxDur = session.duration > 0 ? session.duration : (scrubBaseTime + 600)
                         scrubTargetTime = min(max(0, scrubBaseTime + delta), maxDur)
+                        session.seekScrubPreview(to: scrubTargetTime)
                         let step = Int(scrubTargetTime / 5.0)
                         if step != lastHapticStep {
                             lastHapticStep = step
@@ -329,6 +344,26 @@ public struct TabletopControlDeck: View {
             }
         } label: {
             deckPill(title: "\(String(format: "%.2g", session.playbackRate))x", icon: "speedometer")
+        }
+    }
+
+    private var sleepTimerMenuPill: some View {
+        Menu {
+            ForEach(SleepTimerOption.allOptions, id: \.self) { opt in
+                Button {
+                    session.setSleepTimer(opt)
+                } label: {
+                    Text(session.sleepTimerOption == opt ? "\(opt.title) ✓" : opt.title)
+                }
+            }
+        } label: {
+            let label: String = {
+                if let sec = session.sleepTimerRemainingSeconds {
+                    return "定时 \(sec / 60):\(String(format: "%02d", sec % 60))"
+                }
+                return session.sleepTimerOption == .off ? "睡眠定时" : session.sleepTimerOption.title
+            }()
+            deckPill(title: label, icon: "moon.zzz.fill", highlighted: session.sleepTimerOption != .off)
         }
     }
 

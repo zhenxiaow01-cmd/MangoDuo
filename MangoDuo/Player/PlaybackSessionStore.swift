@@ -7,6 +7,24 @@ import SwiftUI
 import UIKit
 import WebKit
 
+public enum SleepTimerOption: Equatable, Hashable, Sendable {
+    case off
+    case endOfEpisode
+    case minutes(Int)
+
+    public var title: String {
+        switch self {
+        case .off: return "关闭"
+        case .endOfEpisode: return "播完本集"
+        case .minutes(let m): return "\(m) 分钟后"
+        }
+    }
+
+    public static let allOptions: [SleepTimerOption] = [
+        .off, .endOfEpisode, .minutes(15), .minutes(30), .minutes(60)
+    ]
+}
+
 /// Root-owned playback session store ensuring folding, unfolding, and rotation
 /// on iPhone Duo NEVER tear down or interrupt active playback.
 @MainActor
@@ -17,6 +35,8 @@ public final class PlaybackSessionStore: ObservableObject {
     @Published public var isLoadingMoreEpisodes: Bool = false
     @Published public var currentEpisode: MGTVEpisode? = nil
     @Published public var comments: [MGTVComment] = []
+    @Published public var hasMoreComments: Bool = false
+    @Published public var isLoadingMoreComments: Bool = false
     @Published public var danmakuItems: [MGTVDanmakuItem] = []
 
     @Published public var resolvedPlayback: MGTVResolvedPlayback? = nil
@@ -26,6 +46,7 @@ public final class PlaybackSessionStore: ObservableObject {
     @Published public var isMinimizedMiniPlayer: Bool = false
 
     @Published public var isPlaying: Bool = false
+    @Published public var isMuted: Bool = false
     @Published public var isBuffering: Bool = false
     @Published public var currentTime: Double = 0
     @Published public var duration: Double = 0
@@ -36,20 +57,37 @@ public final class PlaybackSessionStore: ObservableObject {
     @Published public var statusToast: String? = nil
     @Published public var nextEpisodeCountdown: Int? = nil
     @Published public var showSkipIntroPill: Bool = false
+    @Published public var sleepTimerOption: SleepTimerOption = .off
+    @Published public var sleepTimerRemainingSeconds: Int? = nil
+    @Published public var isScrubPreviewReady: Bool = false
 
     public let avPlayer = AVPlayer()
+    /// Dedicated muted, lowest-bitrate secondary AVPlayer powering Netflix-style real-time
+    /// scrub thumbnail previews over HLS without stalling or interrupting the main player.
+    public let scrubPreviewPlayer: AVPlayer = {
+        let p = AVPlayer()
+        p.isMuted = true
+        p.automaticallyWaitsToMinimizeStalling = false
+        return p
+    }()
     public let webPlayerController = CleanWebKitPlayerController()
     public var preferences: PlayerUserPreferences
 
     private var timeObserverToken: Any?
     private var itemStatusCancellable: AnyCancellable?
+    private var timeControlStatusCancellable: AnyCancellable?
+    private var audioInterruptCancellable: AnyCancellable?
+    private var routeChangeCancellable: AnyCancellable?
     private var didPlayToEndCancellable: AnyCancellable?
     private var activeLoadTask: Task<Void, Never>?
     private var playbackToken = UUID()
     private var episodesPage: Int = 1
+    private var commentsPage: Int = 1
     private var fallbackWatchdogTask: Task<Void, Never>?
     private var fallbackStreamQueue: [MGTVStreamOption] = []
     private var nextEpisodeCountdownTask: Task<Void, Never>?
+    private var sleepTimerTask: Task<Void, Never>?
+    private var lastScrubPreviewSeekAt: CFTimeInterval = 0
     private var dismissedNextCardForVideoId: String = ""
     private var skippedIntroForVideoId: String = ""
     private var ambientTimerTask: Task<Void, Never>?
@@ -65,6 +103,7 @@ public final class PlaybackSessionStore: ObservableObject {
         configureAudioSession()
         configureRemoteCommands()
         installTimeObserver()
+        installHardwareStateObservers()
     }
 
     deinit {
@@ -116,8 +155,22 @@ public final class PlaybackSessionStore: ObservableObject {
             if !pageResult.episodes.isEmpty {
                 self.episodes = pageResult.episodes
                 self.hasMoreEpisodes = pageResult.hasMore
-                let target = pageResult.episodes.first(where: { $0.videoId == show.videoId }) ?? pageResult.episodes[0]
-                await self.playEpisode(target, startAt: resumeSeconds)
+
+                // Smart Netflix-style auto-resume: if opened from Home/Search with resumeSeconds == 0,
+                // automatically jump back to the last watched episode and timestamp for this show!
+                var target = pageResult.episodes.first(where: { $0.videoId == show.videoId }) ?? pageResult.episodes[0]
+                var startSec = resumeSeconds
+                if resumeSeconds == 0,
+                   let lastRecord = MGTVDataService.shared.lastWatchedRecord(forClipId: show.clipId),
+                   let savedEp = pageResult.episodes.first(where: { $0.videoId == lastRecord.videoId }) {
+                    let savedPos = MGTVDataService.shared.resumePosition(forVideoId: savedEp.videoId)
+                    if savedPos > 10 {
+                        target = savedEp
+                        startSec = savedPos
+                        self.showToast("已为你续播 \(savedEp.indexLabel) \(PlayerGestureOverlay.formatTime(savedPos))")
+                    }
+                }
+                await self.playEpisode(target, startAt: startSec)
             } else {
                 let fallbackEp = MGTVEpisode(
                     videoId: show.videoId.isEmpty ? show.clipId : show.videoId,
@@ -196,6 +249,10 @@ public final class PlaybackSessionStore: ObservableObject {
         duration = 0
         danmakuItems = []
         comments = []
+        commentsPage = 1
+        hasMoreComments = false
+        isScrubPreviewReady = false
+        scrubPreviewPlayer.replaceCurrentItem(with: nil)
 
         let resolved = await MGTVDataService.shared.resolvePlayback(
             clipId: episode.clipId,
@@ -205,14 +262,16 @@ public final class PlaybackSessionStore: ObservableObject {
         guard !Task.isCancelled, self.playbackToken == token else { return }
         self.resolvedPlayback = resolved
 
-        // Load comments and initial danmaku slices (current + next minute) concurrently.
+        // Load comments and initial danmaku slices (using `effectiveStart`, not raw 0!) concurrently.
         Task {
-            let loadedComments = await MGTVDataService.shared.fetchComments(videoId: episode.videoId)
+            let loadedComments = await MGTVDataService.shared.fetchComments(videoId: episode.videoId, page: 1)
             guard self.playbackToken == token else { return }
             self.comments = loadedComments
+            self.commentsPage = 1
+            self.hasMoreComments = loadedComments.count >= 10
         }
         Task {
-            let initialSlice = max(0, Int(seconds / 60))
+            let initialSlice = max(0, Int(effectiveStart / 60))
             let items = await MGTVDanmakuService.shared.loadSliceIfNeeded(
                 videoId: episode.videoId,
                 clipId: episode.clipId,
@@ -220,7 +279,7 @@ public final class PlaybackSessionStore: ObservableObject {
             )
             guard self.playbackToken == token else { return }
             self.danmakuItems = items
-            if Int(seconds) % 60 >= 35 {
+            if Int(effectiveStart) % 60 >= 35 {
                 let nextItems = await MGTVDanmakuService.shared.loadSliceIfNeeded(
                     videoId: episode.videoId,
                     clipId: episode.clipId,
@@ -230,6 +289,9 @@ public final class PlaybackSessionStore: ObservableObject {
                 self.danmakuItems = nextItems
             }
         }
+
+        // Prepare lightweight low-bitrate scrub thumbnail preview player on the lowest unlocked HLS stream.
+        configureScrubPreviewPlayer(from: resolved)
 
         switch preferences.enginePreference {
         case .webKitCompatible:
@@ -256,6 +318,93 @@ public final class PlaybackSessionStore: ObservableObject {
         updateNowPlayingMetadata()
     }
 
+    public func loadMoreComments() async {
+        guard !isLoadingMoreComments, hasMoreComments, let ep = currentEpisode else { return }
+        isLoadingMoreComments = true
+        defer { isLoadingMoreComments = false }
+
+        let nextPage = commentsPage + 1
+        let more = await MGTVDataService.shared.fetchComments(videoId: ep.videoId, page: nextPage)
+        let existing = Set(comments.map(\.id))
+        let unique = more.filter { !existing.contains($0.id) }
+        if !unique.isEmpty {
+            comments.append(contentsOf: unique)
+            commentsPage = nextPage
+            hasMoreComments = more.count >= 10
+        } else {
+            hasMoreComments = false
+        }
+    }
+
+    /// Throttled keyframe-fast seek for the live scrub thumbnail preview window (~8 updates/sec).
+    public func seekScrubPreview(to seconds: Double) {
+        guard isScrubPreviewReady else { return }
+        let now = CACurrentMediaTime()
+        guard now - lastScrubPreviewSeekAt >= 0.11 else { return }
+        lastScrubPreviewSeekAt = now
+
+        let clamped = max(0, duration > 0 ? min(seconds, duration) : seconds)
+        let target = CMTime(seconds: clamped, preferredTimescale: 600)
+        let tol = CMTime(seconds: 2.0, preferredTimescale: 600)
+        scrubPreviewPlayer.seek(to: target, toleranceBefore: tol, toleranceAfter: tol)
+    }
+
+    private func configureScrubPreviewPlayer(from resolved: MGTVResolvedPlayback) {
+        // Pick the LOWEST-bitrate unlocked native HLS stream (typically 标清) for fast thumbnail decoding.
+        let unlocked = resolved.streams.filter { !$0.isDRM && !$0.isVIPLocked && !$0.url.isEmpty }
+        guard let lowest = unlocked.last, let url = URL(string: lowest.url) else {
+            isScrubPreviewReady = false
+            scrubPreviewPlayer.replaceCurrentItem(with: nil)
+            return
+        }
+        let asset = AVURLAsset(url: url, options: [
+            "AVURLAssetHTTPHeaderFieldsKey": resolved.headers,
+            AVURLAssetAllowsCellularAccessKey: true
+        ])
+        let item = AVPlayerItem(asset: asset)
+        item.preferredPeakBitRate = 350_000
+        item.preferredForwardBufferDuration = 1.0
+        scrubPreviewPlayer.replaceCurrentItem(with: item)
+        scrubPreviewPlayer.pause()
+        isScrubPreviewReady = true
+    }
+
+    public func toggleMute() {
+        isMuted.toggle()
+        avPlayer.isMuted = isMuted
+        showToast(isMuted ? "已静音" : "已取消静音")
+    }
+
+    public func setSleepTimer(_ option: SleepTimerOption) {
+        sleepTimerTask?.cancel()
+        sleepTimerOption = option
+        sleepTimerRemainingSeconds = nil
+
+        switch option {
+        case .off:
+            showToast("已关闭睡眠定时")
+        case .endOfEpisode:
+            showToast("将在本集播完后自动暂停")
+        case .minutes(let mins):
+            let totalSec = mins * 60
+            sleepTimerRemainingSeconds = totalSec
+            showToast("将在 \(mins) 分钟后自动暂停")
+            sleepTimerTask = Task { @MainActor [weak self] in
+                var remaining = totalSec
+                while remaining > 0, !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                    remaining -= 1
+                    self?.sleepTimerRemainingSeconds = remaining
+                }
+                guard let self, !Task.isCancelled else { return }
+                self.pause()
+                self.sleepTimerOption = .off
+                self.sleepTimerRemainingSeconds = nil
+                self.showToast("睡眠定时已到，已为你暂停播放")
+            }
+        }
+    }
+
     public func switchQuality(_ stream: MGTVStreamOption) {
         guard let resolved = resolvedPlayback else { return }
         if stream.isVIPLocked {
@@ -265,6 +414,8 @@ public final class PlaybackSessionStore: ObservableObject {
         let resume = currentTime
         selectedStream = stream
         preferences.preferredQualityName = stream.qualityName
+        let unlocked = resolved.streams.filter { !$0.isDRM && !$0.isVIPLocked && !$0.url.isEmpty && $0.id != stream.id }
+        fallbackStreamQueue = unlocked
         if stream.isDRM {
             activateWebKitFallback(urlString: resolved.webPageURL, startAt: resume)
         } else {
@@ -458,6 +609,8 @@ public final class PlaybackSessionStore: ObservableObject {
         isPresentingPlayer = false
         isMinimizedMiniPlayer = false
         isCleanScreen = false
+        scrubPreviewPlayer.replaceCurrentItem(with: nil)
+        isScrubPreviewReady = false
         syncIdleTimer()
     }
 
@@ -522,8 +675,16 @@ public final class PlaybackSessionStore: ObservableObject {
             .publisher(for: .AVPlayerItemDidPlayToEndTime, object: item)
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
-                guard let self, self.preferences.autoPlayNextEpisode else { return }
-                self.playNextEpisode()
+                guard let self else { return }
+                if self.sleepTimerOption == .endOfEpisode {
+                    self.pause()
+                    self.sleepTimerOption = .off
+                    self.showToast("本集已播完，睡眠定时已自动暂停")
+                    return
+                }
+                if self.preferences.autoPlayNextEpisode {
+                    self.playNextEpisode()
+                }
             }
 
         if seconds > 1 {
@@ -639,8 +800,9 @@ public final class PlaybackSessionStore: ObservableObject {
             }
         }
 
-        // 2. Show Netflix "即将播放下一集" 5s countdown near outro (or configured skipOutroSeconds).
+        // 2. Show Netflix "即将播放下一集" 5s countdown near outro (unless sleep timer is set to endOfEpisode).
         guard preferences.autoPlayNextEpisode,
+              sleepTimerOption != .endOfEpisode,
               nextPlayableEpisode != nil,
               dismissedNextCardForVideoId != ep.videoId,
               nextEpisodeCountdown == nil,
@@ -761,6 +923,58 @@ public final class PlaybackSessionStore: ObservableObject {
             green: Double(bitmap[1]) / 255.0,
             blue: Double(bitmap[2]) / 255.0
         )
+    }
+
+    private func installHardwareStateObservers() {
+        // Keep `isBuffering` and `isPlaying` synced with actual AVPlayer buffering/stall state.
+        timeControlStatusCancellable = avPlayer.publisher(for: \.timeControlStatus)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] status in
+                guard let self, self.activeEngine == .nativeAVPlayer else { return }
+                switch status {
+                case .waitingToPlayAtSpecifiedRate:
+                    self.isBuffering = true
+                case .playing:
+                    self.isBuffering = false
+                    if !self.isPlaying {
+                        self.isPlaying = true
+                        self.syncIdleTimer()
+                    }
+                case .paused:
+                    self.isBuffering = false
+                @unknown default:
+                    break
+                }
+            }
+
+        // Sync UI when phone call / Siri interrupts audio.
+        audioInterruptCancellable = NotificationCenter.default
+            .publisher(for: AVAudioSession.interruptionNotification)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] note in
+                guard let self,
+                      let info = note.userInfo,
+                      let typeRaw = info[AVAudioSessionInterruptionTypeKey] as? UInt,
+                      let type = AVAudioSession.InterruptionType(rawValue: typeRaw) else { return }
+                if type == .began && self.isPlaying {
+                    self.pause()
+                }
+            }
+
+        // Pause cleanly when AirPods / wired headphones are unplugged.
+        routeChangeCancellable = NotificationCenter.default
+            .publisher(for: AVAudioSession.routeChangeNotification)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] note in
+                guard let self,
+                      let info = note.userInfo,
+                      let reasonRaw = info[AVAudioSessionRouteChangeReasonKey] as? UInt,
+                      let reason = AVAudioSession.RouteChangeReason(rawValue: reasonRaw) else { return }
+                if reason == .oldDeviceUnavailable && self.isPlaying {
+                    self.pause()
+                    self.showToast("耳机已断开，已暂停播放")
+                }
+            }
     }
 
     private func configureAudioSession() {

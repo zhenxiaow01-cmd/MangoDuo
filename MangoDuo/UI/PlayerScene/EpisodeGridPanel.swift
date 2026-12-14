@@ -74,7 +74,8 @@ public struct EpisodeGridPanel: View {
                             ForEach(displayedEpisodes) { episode in
                                 let isCurrent = session.currentEpisode?.videoId == episode.videoId
                                 Button {
-                                    Task { await session.playEpisode(episode, startAt: 0) }
+                                    let savedStart = isCurrent ? 0 : dataService.resumePosition(forVideoId: episode.videoId)
+                                    Task { await session.playEpisode(episode, startAt: savedStart) }
                                 } label: {
                                     episodeCell(episode: episode, isCurrent: isCurrent)
                                 }

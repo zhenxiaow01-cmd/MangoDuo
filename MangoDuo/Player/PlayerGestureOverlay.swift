@@ -143,6 +143,7 @@ public struct PlayerGestureOverlay: View {
                                         let delta = Double(value.translation.width) * 0.45
                                         let maxDur = session.duration > 0 ? session.duration : (scrubStartSeconds + 600)
                                         scrubPreviewSeconds = min(max(0, scrubStartSeconds + delta), maxDur)
+                                        session.seekScrubPreview(to: scrubPreviewSeconds)
 
                                     case .leftBrightness:
                                         let delta = -value.translation.height / max(geo.size.height * 0.72, 160)
@@ -205,23 +206,16 @@ public struct PlayerGestureOverlay: View {
                     .allowsHitTesting(false)
                 }
 
-                // Floating scrub time preview badge
+                // Floating live video thumbnail scrub preview window
                 if dragMode == .horizontalSeek {
-                    VStack(spacing: 4) {
-                        Text(Self.formatTime(scrubPreviewSeconds))
-                            .font(.title3.monospacedDigit().weight(.bold))
-                            .foregroundStyle(.white)
-                        if session.duration > 0 {
-                            Text("/ \(Self.formatTime(session.duration))")
-                                .font(.caption.monospacedDigit())
-                                .foregroundStyle(.white.opacity(0.75))
-                        }
-                    }
-                    .padding(.horizontal, 18)
-                    .padding(.vertical, 10)
-                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(.white.opacity(0.18), lineWidth: 0.8))
-                    .allowsHitTesting(false)
+                    ScrubThumbnailPreviewView(
+                        previewPlayer: session.scrubPreviewPlayer,
+                        isPreviewReady: session.isScrubPreviewReady,
+                        previewSeconds: scrubPreviewSeconds,
+                        duration: session.duration,
+                        deltaSeconds: scrubPreviewSeconds - scrubStartSeconds
+                    )
+                    .transition(.opacity)
                 }
 
                 // Floating Brightness HUD

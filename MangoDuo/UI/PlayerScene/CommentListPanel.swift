@@ -64,6 +64,27 @@ public struct CommentListPanel: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
                         }
+
+                        if session.hasMoreComments {
+                            Button {
+                                Task { await session.loadMoreComments() }
+                            } label: {
+                                HStack {
+                                    Spacer()
+                                    if session.isLoadingMoreComments {
+                                        ProgressView().scaleEffect(0.85)
+                                    } else {
+                                        Text("加载更多热评")
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(.orange)
+                                    }
+                                    Spacer()
+                                }
+                                .padding(.vertical, 10)
+                                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 10))
+                            }
+                            .buttonStyle(.plain)
+                        }
                     }
                     .padding(12)
                 }
