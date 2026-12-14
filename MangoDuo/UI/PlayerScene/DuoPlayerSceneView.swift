@@ -696,7 +696,7 @@ public struct DuoPlayerSceneView: View {
                             }()
                             Text(labelText)
                                 .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(session.sleepTimerOption == .off ? .secondary : .orange)
+                                .foregroundStyle(session.sleepTimerOption == .off ? Color.secondary : Color.orange)
                         }
                     }
                     .padding(.horizontal, 12)
