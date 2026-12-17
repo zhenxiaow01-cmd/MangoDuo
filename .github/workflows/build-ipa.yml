@@ -85,7 +85,7 @@ jobs:
           echo "  CFBundleDisplayName=$DISPLAY_NAME"
           echo "  UIDeviceFamily=$DEVICE_FAMILY"
           echo "  CADisableMinimumFrameDurationOnPhone=$HIGH_FPS"
-          test "$DISPLAY_NAME" = "芒多"
+          test "$DISPLAY_NAME" = "映多"
           echo "$DEVICE_FAMILY" | grep -q "1"
           echo "$DEVICE_FAMILY" | grep -q "2"
 

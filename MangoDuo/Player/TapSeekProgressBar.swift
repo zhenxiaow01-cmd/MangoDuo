@@ -34,8 +34,8 @@ public struct TapSeekProgressBar: View {
         let displayedFraction: Double = isInteracting
             ? dragFraction
             : min(max(currentTime / safeDuration, 0), 1)
-        let activeHeight = isInteracting ? trackHeight + 2.5 : trackHeight
-        let thumbDiameter: CGFloat = isInteracting ? 16 : 12
+        let activeHeight = isInteracting ? trackHeight + 3.0 : trackHeight
+        let thumbDiameter: CGFloat = isInteracting ? 20 : 14
 
         GeometryReader { geo in
             let width = max(geo.size.width, 1)
@@ -65,7 +65,7 @@ public struct TapSeekProgressBar: View {
                     .frame(width: thumbDiameter, height: thumbDiameter)
                     .offset(x: max(0, min(width - thumbDiameter, fillWidth - thumbDiameter / 2)))
             }
-            .frame(height: 30)
+            .frame(height: 36)
             .contentShape(Rectangle())
             .gesture(
                 DragGesture(minimumDistance: 0)
@@ -90,6 +90,6 @@ public struct TapSeekProgressBar: View {
             )
             .animation(.easeOut(duration: 0.12), value: isInteracting)
         }
-        .frame(height: 30)
+        .frame(height: 36)
     }
 }

@@ -39,12 +39,19 @@ public final class CleanWebKitPlayerController: NSObject, ObservableObject {
 
     public func load(urlString: String, aspect: VideoAspectPreference) {
         currentAspect = aspect
-        let mobileURL = urlString.replacingOccurrences(of: "://www.mgtv.com/", with: "://m.mgtv.com/")
-        guard mobileURL != lastLoadedURL, let url = URL(string: mobileURL) else {
+        let normalizedURL: String
+        if urlString.contains("mgtv.com") {
+            normalizedURL = urlString.replacingOccurrences(of: "://www.mgtv.com/", with: "://m.mgtv.com/")
+        } else {
+            normalizedURL = urlString
+        }
+        // Enable light vertical scroll on Tencent mobile playback page if user wants in-page quality/login controls.
+        webView.scrollView.isScrollEnabled = normalizedURL.contains("qq.com")
+        guard normalizedURL != lastLoadedURL, let url = URL(string: normalizedURL) else {
             applyCleanLayout()
             return
         }
-        lastLoadedURL = mobileURL
+        lastLoadedURL = normalizedURL
         webView.load(URLRequest(url: url))
     }
 

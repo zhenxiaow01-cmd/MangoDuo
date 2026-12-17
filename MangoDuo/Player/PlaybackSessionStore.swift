@@ -176,7 +176,8 @@ public final class PlaybackSessionStore: ObservableObject {
             let pageResult = await MGTVDataService.shared.fetchEpisodesPage(
                 clipId: show.clipId,
                 videoId: show.videoId,
-                page: 1
+                page: 1,
+                platform: show.platform
             )
             guard !Task.isCancelled, self.playbackToken == token else { return }
 
@@ -186,10 +187,11 @@ public final class PlaybackSessionStore: ObservableObject {
 
                 // Smart Netflix-style auto-resume: if opened from Home/Search with resumeSeconds == 0,
                 // automatically jump back to the last watched episode and timestamp for this show!
-                var target = pageResult.episodes.first(where: { $0.videoId == show.videoId }) ?? pageResult.episodes[0]
+                var target = pageResult.episodes.first(where: { !$0.videoId.isEmpty && $0.videoId == show.videoId }) ?? pageResult.episodes[0]
                 var startSec = resumeSeconds
                 if resumeSeconds == 0,
                    let lastRecord = MGTVDataService.shared.lastWatchedRecord(forClipId: show.clipId),
+                   lastRecord.platform == show.platform,
                    let savedEp = pageResult.episodes.first(where: { $0.videoId == lastRecord.videoId }) {
                     let savedPos = MGTVDataService.shared.resumePosition(forVideoId: savedEp.videoId)
                     if savedPos > 10 {
@@ -209,7 +211,8 @@ public final class PlaybackSessionStore: ObservableObject {
                     durationText: "",
                     coverURL: show.coverURL,
                     isVIP: false,
-                    isTrailer: false
+                    isTrailer: false,
+                    platform: show.platform
                 )
                 self.episodes = [fallbackEp]
                 self.hasMoreEpisodes = false
@@ -223,7 +226,8 @@ public final class PlaybackSessionStore: ObservableObject {
         let pageResult = await MGTVDataService.shared.fetchEpisodesPage(
             clipId: show.clipId,
             videoId: currentEpisode?.videoId ?? show.videoId,
-            page: 1
+            page: 1,
+            platform: show.platform
         )
         if !pageResult.episodes.isEmpty {
             episodes = pageResult.episodes
@@ -242,7 +246,8 @@ public final class PlaybackSessionStore: ObservableObject {
         let pageResult = await MGTVDataService.shared.fetchEpisodesPage(
             clipId: show.clipId,
             videoId: currentEpisode?.videoId ?? show.videoId,
-            page: nextPage
+            page: nextPage,
+            platform: show.platform
         )
         let existing = Set(episodes.map(\.videoId))
         let uniqueNew = pageResult.episodes.filter { !existing.contains($0.videoId) }
@@ -285,36 +290,55 @@ public final class PlaybackSessionStore: ObservableObject {
         let resolved = await MGTVDataService.shared.resolvePlayback(
             clipId: episode.clipId,
             videoId: episode.videoId,
-            title: episode.displayTitle
+            title: episode.displayTitle,
+            platform: episode.platform
         )
         guard !Task.isCancelled, self.playbackToken == token else { return }
         self.resolvedPlayback = resolved
 
-        // Load comments and initial danmaku slices (using `effectiveStart`, not raw 0!) concurrently.
-        Task {
-            let loadedComments = await MGTVDataService.shared.fetchComments(videoId: episode.videoId, page: 1)
-            guard self.playbackToken == token else { return }
-            self.comments = loadedComments
-            self.commentsPage = 1
-            self.hasMoreComments = loadedComments.count >= 10
-        }
-        Task {
-            let initialSlice = max(0, Int(effectiveStart / 60))
-            let items = await MGTVDanmakuService.shared.loadSliceIfNeeded(
-                videoId: episode.videoId,
-                clipId: episode.clipId,
-                minuteIndex: initialSlice
-            )
-            guard self.playbackToken == token else { return }
-            self.danmakuItems = items
-            if Int(effectiveStart) % 60 >= 35 {
-                let nextItems = await MGTVDanmakuService.shared.loadSliceIfNeeded(
+        // Load comments and initial danmaku slices (for Mango TV) concurrently.
+        if episode.platform == .mgtv {
+            Task {
+                let loadedComments = await MGTVDataService.shared.fetchComments(videoId: episode.videoId, page: 1, platform: episode.platform)
+                guard self.playbackToken == token else { return }
+                self.comments = loadedComments
+                self.commentsPage = 1
+                self.hasMoreComments = loadedComments.count >= 10
+            }
+            Task {
+                let initialSlice = max(0, Int(effectiveStart / 60))
+                let items = await MGTVDanmakuService.shared.loadSliceIfNeeded(
                     videoId: episode.videoId,
                     clipId: episode.clipId,
-                    minuteIndex: initialSlice + 1
+                    minuteIndex: initialSlice
                 )
                 guard self.playbackToken == token else { return }
-                self.danmakuItems = nextItems
+                self.danmakuItems = items
+                if Int(effectiveStart) % 60 >= 35 {
+                    let nextItems = await MGTVDanmakuService.shared.loadSliceIfNeeded(
+                        videoId: episode.videoId,
+                        clipId: episode.clipId,
+                        minuteIndex: initialSlice + 1
+                    )
+                    guard self.playbackToken == token else { return }
+                    self.danmakuItems = nextItems
+                }
+            }
+        } else {
+            // Save initial watch record for Tencent Video right away since WebKit handles playback natively.
+            if let show = activeShow {
+                let record = MGTVWatchRecord(
+                    clipId: show.clipId,
+                    videoId: episode.videoId,
+                    title: show.title,
+                    episodeTitle: episode.indexLabel,
+                    coverURL: episode.coverURL.isEmpty ? show.coverURL : episode.coverURL,
+                    positionSeconds: effectiveStart,
+                    durationSeconds: 0,
+                    updatedAt: Date(),
+                    platform: .tencent
+                )
+                MGTVDataService.shared.saveWatchProgress(record)
             }
         }
 
@@ -903,11 +927,12 @@ public final class PlaybackSessionStore: ObservableObject {
             clipId: show.clipId,
             videoId: ep.videoId,
             title: show.title,
-            episodeTitle: ep.title,
+            episodeTitle: ep.indexLabel,
             coverURL: ep.coverURL.isEmpty ? show.coverURL : ep.coverURL,
             positionSeconds: seconds,
             durationSeconds: duration,
-            updatedAt: Date()
+            updatedAt: Date(),
+            platform: show.platform
         )
         MGTVDataService.shared.saveWatchProgress(record)
     }
@@ -1044,8 +1069,8 @@ public final class PlaybackSessionStore: ObservableObject {
 
     private func updateNowPlayingMetadata() {
         var info: [String: Any] = [
-            MPMediaItemPropertyTitle: currentEpisode?.title ?? activeShow?.title ?? "芒多",
-            MPMediaItemPropertyArtist: activeShow?.title ?? "芒果TV",
+            MPMediaItemPropertyTitle: currentEpisode?.title ?? activeShow?.title ?? "映多",
+            MPMediaItemPropertyArtist: activeShow?.title ?? (activeShow?.platform.displayName ?? "映多"),
             MPNowPlayingInfoPropertyElapsedPlaybackTime: currentTime,
             MPMediaItemPropertyPlaybackDuration: duration,
             MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? effectiveRate : 0.0

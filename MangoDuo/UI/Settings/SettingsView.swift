@@ -6,16 +6,17 @@ public struct SettingsView: View {
     @ObservedObject var webBridge: MGTVWebBridge
     @ObservedObject var dataService: MGTVDataService
 
-    @State private var showLoginSheet: Bool = false
+    @State private var showMangoLoginSheet: Bool = false
+    @State private var showTencentLoginSheet: Bool = false
 
     public var body: some View {
         NavigationStack {
             Form {
-                Section("芒果TV 账号与会员权益") {
+                Section("芒果TV 官方账号") {
                     HStack(spacing: 12) {
                         Image(systemName: webBridge.account.isLoggedIn ? "person.crop.circle.fill.badge.checkmark" : "person.crop.circle")
                             .font(.largeTitle)
-                            .foregroundStyle(webBridge.account.isLoggedIn ? .orange : .secondary)
+                            .foregroundStyle(webBridge.account.isLoggedIn ? Color.orange : Color.secondary)
 
                         VStack(alignment: .leading, spacing: 3) {
                             Text(webBridge.account.nickname)
@@ -26,13 +27,39 @@ public struct SettingsView: View {
                         }
                     }
 
-                    Button(webBridge.account.isLoggedIn ? "重新登录 / 刷新会话" : "登录芒果TV官方账号") {
-                        showLoginSheet = true
+                    Button(webBridge.account.isLoggedIn ? "重新登录 / 刷新芒果会话" : "登录芒果TV官方账号") {
+                        showMangoLoginSheet = true
                     }
 
                     if webBridge.account.isLoggedIn {
-                        Button("退出登录并清除本地会话", role: .destructive) {
+                        Button("退出芒果TV账号", role: .destructive) {
                             Task { await webBridge.signOut() }
+                        }
+                    }
+                }
+
+                Section("腾讯视频官方账号") {
+                    HStack(spacing: 12) {
+                        Image(systemName: webBridge.tencentAccount.isLoggedIn ? "person.crop.circle.fill.badge.checkmark" : "person.crop.circle")
+                            .font(.largeTitle)
+                            .foregroundStyle(webBridge.tencentAccount.isLoggedIn ? Color(red: 0.08, green: 0.78, blue: 0.96) : Color.secondary)
+
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(webBridge.tencentAccount.nickname)
+                                .font(.headline)
+                            Text(webBridge.tencentAccount.vipLabel)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    Button(webBridge.tencentAccount.isLoggedIn ? "重新登录 / 刷新腾讯会话" : "登录腾讯视频官方账号") {
+                        showTencentLoginSheet = true
+                    }
+
+                    if webBridge.tencentAccount.isLoggedIn {
+                        Button("退出腾讯视频账号", role: .destructive) {
+                            Task { await webBridge.signOutTencent() }
                         }
                     }
                 }
@@ -80,7 +107,6 @@ public struct SettingsView: View {
                     }
                     Toggle("后台继续播放音频", isOn: $preferences.backgroundAudioEnabled)
                     Toggle("清屏退后台自动画中画", isOn: $preferences.autoPiPOnCleanScreen)
-                    Toggle("全屏沉浸悬浮时钟/电量", isOn: $preferences.showFloatingClock)
                 }
 
                 Section("弹幕设置") {
@@ -117,16 +143,22 @@ public struct SettingsView: View {
                     Toggle("显示折痕避让与铰链调试层", isOn: $postureStore.showDebugOverlay)
                 }
 
-                Section("关于芒多 (MangoDuo)") {
-                    LabeledContent("版本", value: "0.4.0 (iOS 27.2 SDK)")
-                    Text("非官方开源第三方客户端，参考 DouDuo / GuoDuo 折叠屏适配理念。不存储内容、不绕过会员与版权保护，仅用于个人学习与 iPhone Duo 大屏体验优化。")
+                Section("关于映多 (YingDuo)") {
+                    LabeledContent("版本", value: "0.5.0 (iOS 27.2 SDK)")
+                    Text("原名芒多，现已升级为「映多 YingDuo」——专为 iPhone Duo 折叠屏打造的原生 SwiftUI 双平台客户端（支持芒果TV与腾讯视频）。不存储影视内容、不绕过会员与版权保护，登录你自己的官方账号即可获得大屏影院体验。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
             }
             .navigationTitle("设置")
-            .sheet(isPresented: $showLoginSheet) {
+            .task {
+                await webBridge.refreshTencentLoginStatus()
+            }
+            .sheet(isPresented: $showMangoLoginSheet) {
                 MGTVLoginSheet(bridge: webBridge)
+            }
+            .sheet(isPresented: $showTencentLoginSheet) {
+                TencentLoginSheet(bridge: webBridge)
             }
         }
     }

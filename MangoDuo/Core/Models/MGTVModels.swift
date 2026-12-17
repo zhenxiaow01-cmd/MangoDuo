@@ -1,5 +1,35 @@
 import Foundation
 
+/// Supported streaming platforms in YingDuo (映多).
+/// Defaults to `.mgtv` when decoding legacy persisted records so existing users lose zero data.
+public enum MediaPlatform: String, CaseIterable, Identifiable, Codable, Sendable {
+    case mgtv = "mgtv"
+    case tencent = "tencent"
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .mgtv: return "芒果TV"
+        case .tencent: return "腾讯视频"
+        }
+    }
+
+    public var shortBadge: String {
+        switch self {
+        case .mgtv: return "芒果"
+        case .tencent: return "腾讯"
+        }
+    }
+
+    public var iconSystemName: String {
+        switch self {
+        case .mgtv: return "flame.circle.fill"
+        case .tencent: return "play.diamond.fill"
+        }
+    }
+}
+
 public enum MGTVFeedSort: String, CaseIterable, Identifiable, Codable, Sendable {
     case hot = "c2"
     case latest = "c1"
@@ -39,6 +69,21 @@ public struct MGTVChannel: Identifiable, Hashable, Codable, Sendable {
         MGTVChannel(id: "51", title: "纪录片", iconSystemName: "globe.asia.australia", webSlug: "jilupian"),
         MGTVChannel(id: "10", title: "少儿", iconSystemName: "face.smiling", webSlug: "shaoer")
     ]
+
+    public static let tencentDefaults: [MGTVChannel] = [
+        MGTVChannel(id: "100113", title: "电视剧", iconSystemName: "tv", webSlug: "tv"),
+        MGTVChannel(id: "100109", title: "综艺", iconSystemName: "music.mic", webSlug: "variety"),
+        MGTVChannel(id: "100173", title: "电影", iconSystemName: "film", webSlug: "movie"),
+        MGTVChannel(id: "100119", title: "动漫", iconSystemName: "wand.and.stars", webSlug: "cartoon"),
+        MGTVChannel(id: "100105", title: "纪录片", iconSystemName: "globe.asia.australia", webSlug: "doco")
+    ]
+
+    public static func channels(for platform: MediaPlatform) -> [MGTVChannel] {
+        switch platform {
+        case .mgtv: return defaults
+        case .tencent: return tencentDefaults
+        }
+    }
 }
 
 public struct MGTVSubGenre: Identifiable, Hashable, Codable, Sendable {
@@ -55,7 +100,7 @@ public struct MGTVSubGenre: Identifiable, Hashable, Codable, Sendable {
 }
 
 public struct MGTVShow: Identifiable, Hashable, Codable, Sendable {
-    public var id: String { "\(clipId)-\(videoId)" }
+    public var id: String { "\(platform.rawValue)-\(clipId)-\(videoId)" }
     public let clipId: String
     public let videoId: String
     public let title: String
@@ -69,6 +114,7 @@ public struct MGTVShow: Identifiable, Hashable, Codable, Sendable {
     public let story: String
     public let year: String
     public let kinds: [String]
+    public let platform: MediaPlatform
 
     public init(
         clipId: String,
@@ -83,7 +129,8 @@ public struct MGTVShow: Identifiable, Hashable, Codable, Sendable {
         channelId: String,
         story: String = "",
         year: String = "",
-        kinds: [String] = []
+        kinds: [String] = [],
+        platform: MediaPlatform = .mgtv
     ) {
         self.clipId = clipId
         self.videoId = videoId
@@ -98,21 +145,57 @@ public struct MGTVShow: Identifiable, Hashable, Codable, Sendable {
         self.story = story
         self.year = year
         self.kinds = kinds
+        self.platform = platform
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case clipId, videoId, title, subtitle, coverURL, bannerURL, badgeText, score, updateInfo, channelId, story, year, kinds, platform
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.clipId = try c.decodeIfPresent(String.self, forKey: .clipId) ?? ""
+        self.videoId = try c.decodeIfPresent(String.self, forKey: .videoId) ?? ""
+        self.title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        self.subtitle = try c.decodeIfPresent(String.self, forKey: .subtitle) ?? ""
+        let cov = try c.decodeIfPresent(String.self, forKey: .coverURL) ?? ""
+        self.coverURL = cov
+        let ban = try c.decodeIfPresent(String.self, forKey: .bannerURL) ?? ""
+        self.bannerURL = ban.isEmpty ? cov : ban
+        self.badgeText = try c.decodeIfPresent(String.self, forKey: .badgeText) ?? ""
+        self.score = try c.decodeIfPresent(String.self, forKey: .score) ?? ""
+        self.updateInfo = try c.decodeIfPresent(String.self, forKey: .updateInfo) ?? ""
+        self.channelId = try c.decodeIfPresent(String.self, forKey: .channelId) ?? "1000"
+        self.story = try c.decodeIfPresent(String.self, forKey: .story) ?? ""
+        self.year = try c.decodeIfPresent(String.self, forKey: .year) ?? ""
+        self.kinds = try c.decodeIfPresent([String].self, forKey: .kinds) ?? []
+        self.platform = try c.decodeIfPresent(MediaPlatform.self, forKey: .platform) ?? .mgtv
     }
 
     public var webURL: URL? {
-        if !clipId.isEmpty && !videoId.isEmpty {
-            return URL(string: "https://m.mgtv.com/b/\(clipId)/\(videoId).html")
+        switch platform {
+        case .mgtv:
+            if !clipId.isEmpty && !videoId.isEmpty {
+                return URL(string: "https://m.mgtv.com/b/\(clipId)/\(videoId).html")
+            }
+            if !clipId.isEmpty {
+                return URL(string: "https://m.mgtv.com/h/\(clipId).html")
+            }
+            return URL(string: "https://m.mgtv.com/")
+        case .tencent:
+            if !clipId.isEmpty && !videoId.isEmpty {
+                return URL(string: "https://m.v.qq.com/x/m/play?cid=\(clipId)&vid=\(videoId)")
+            }
+            if !clipId.isEmpty {
+                return URL(string: "https://m.v.qq.com/x/m/play?cid=\(clipId)")
+            }
+            return URL(string: "https://m.v.qq.com/")
         }
-        if !clipId.isEmpty {
-            return URL(string: "https://m.mgtv.com/h/\(clipId).html")
-        }
-        return URL(string: "https://m.mgtv.com/")
     }
 }
 
 public struct MGTVEpisode: Identifiable, Hashable, Codable, Sendable {
-    public var id: String { videoId }
+    public var id: String { "\(platform.rawValue)-\(videoId)" }
     public let videoId: String
     public let clipId: String
     public let indexLabel: String
@@ -122,6 +205,31 @@ public struct MGTVEpisode: Identifiable, Hashable, Codable, Sendable {
     public let coverURL: String
     public let isVIP: Bool
     public let isTrailer: Bool
+    public let platform: MediaPlatform
+
+    public init(
+        videoId: String,
+        clipId: String,
+        indexLabel: String,
+        title: String,
+        subTitle: String,
+        durationText: String,
+        coverURL: String,
+        isVIP: Bool,
+        isTrailer: Bool,
+        platform: MediaPlatform = .mgtv
+    ) {
+        self.videoId = videoId
+        self.clipId = clipId
+        self.indexLabel = indexLabel
+        self.title = title
+        self.subTitle = subTitle
+        self.durationText = durationText
+        self.coverURL = coverURL
+        self.isVIP = isVIP
+        self.isTrailer = isTrailer
+        self.platform = platform
+    }
 
     public var displayTitle: String {
         if !subTitle.isEmpty { return subTitle }
@@ -131,7 +239,12 @@ public struct MGTVEpisode: Identifiable, Hashable, Codable, Sendable {
 
     public var isBonusOrExtra: Bool {
         let combined = "\(indexLabel) \(title)"
-        for keyword in ["加更", "抢鲜", "抢先", "纯享", "先导", "超前企划", "彩蛋", "花絮", "会员版"] {
+        let keywords = [
+            "加更", "抢鲜", "抢先", "纯享", "先导", "超前企划", "超前",
+            "彩蛋", "花絮", "会员版", "真心话", "特辑", "番外", "衍生",
+            "陪看", "幕后", "未播", "直拍", "看点", "Reaction", "reaction"
+        ]
+        for keyword in keywords {
             if combined.contains(keyword) { return true }
         }
         return false
@@ -142,17 +255,27 @@ public struct MGTVEpisode: Identifiable, Hashable, Codable, Sendable {
     }
 
     public var webURL: URL? {
-        URL(string: "https://m.mgtv.com/b/\(clipId)/\(videoId).html")
+        switch platform {
+        case .mgtv:
+            return URL(string: "https://m.mgtv.com/b/\(clipId)/\(videoId).html")
+        case .tencent:
+            if !clipId.isEmpty && !videoId.isEmpty {
+                return URL(string: "https://m.v.qq.com/x/m/play?cid=\(clipId)&vid=\(videoId)")
+            }
+            return URL(string: "https://m.v.qq.com/x/m/play?cid=\(clipId)")
+        }
     }
 }
 
 public struct MGTVEpisodePage: Equatable, Sendable {
     public let episodes: [MGTVEpisode]
     public let hasMore: Bool
+    public let totalPages: Int
 
-    public init(episodes: [MGTVEpisode], hasMore: Bool) {
+    public init(episodes: [MGTVEpisode], hasMore: Bool, totalPages: Int = 1) {
         self.episodes = episodes
         self.hasMore = hasMore
+        self.totalPages = totalPages
     }
 }
 
@@ -227,7 +350,7 @@ public struct MGTVUserAccount: Equatable, Codable, Sendable {
 }
 
 public struct MGTVWatchRecord: Identifiable, Hashable, Codable, Sendable {
-    public var id: String { clipId.isEmpty ? videoId : clipId }
+    public var id: String { "\(platform.rawValue)-\(clipId.isEmpty ? videoId : clipId)" }
     public let clipId: String
     public let videoId: String
     public let title: String
@@ -236,6 +359,46 @@ public struct MGTVWatchRecord: Identifiable, Hashable, Codable, Sendable {
     public let positionSeconds: Double
     public let durationSeconds: Double
     public let updatedAt: Date
+    public let platform: MediaPlatform
+
+    public init(
+        clipId: String,
+        videoId: String,
+        title: String,
+        episodeTitle: String,
+        coverURL: String,
+        positionSeconds: Double,
+        durationSeconds: Double,
+        updatedAt: Date,
+        platform: MediaPlatform = .mgtv
+    ) {
+        self.clipId = clipId
+        self.videoId = videoId
+        self.title = title
+        self.episodeTitle = episodeTitle
+        self.coverURL = coverURL
+        self.positionSeconds = positionSeconds
+        self.durationSeconds = durationSeconds
+        self.updatedAt = updatedAt
+        self.platform = platform
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case clipId, videoId, title, episodeTitle, coverURL, positionSeconds, durationSeconds, updatedAt, platform
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.clipId = try c.decodeIfPresent(String.self, forKey: .clipId) ?? ""
+        self.videoId = try c.decodeIfPresent(String.self, forKey: .videoId) ?? ""
+        self.title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        self.episodeTitle = try c.decodeIfPresent(String.self, forKey: .episodeTitle) ?? ""
+        self.coverURL = try c.decodeIfPresent(String.self, forKey: .coverURL) ?? ""
+        self.positionSeconds = try c.decodeIfPresent(Double.self, forKey: .positionSeconds) ?? 0
+        self.durationSeconds = try c.decodeIfPresent(Double.self, forKey: .durationSeconds) ?? 0
+        self.updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
+        self.platform = try c.decodeIfPresent(MediaPlatform.self, forKey: .platform) ?? .mgtv
+    }
 
     public var progressFraction: Double {
         guard durationSeconds > 1 else { return 0 }
@@ -253,7 +416,8 @@ public struct MGTVWatchRecord: Identifiable, Hashable, Codable, Sendable {
             badgeText: "续播",
             score: "",
             updateInfo: episodeTitle,
-            channelId: "1000"
+            channelId: platform == .tencent ? "100113" : "1000",
+            platform: platform
         )
     }
 }
@@ -475,7 +639,7 @@ public enum MGTVResponseParser {
                 isTrailer: isTrailer
             )
         }
-        return MGTVEpisodePage(episodes: episodes, hasMore: hasMore)
+        return MGTVEpisodePage(episodes: episodes, hasMore: hasMore, totalPages: max(totalPage, 1))
     }
 
     public static func parseEpisodes(from jsonData: Data, clipId fallbackClipId: String) -> [MGTVEpisode] {
@@ -627,6 +791,26 @@ public enum MGTVResponseParser {
         return (clipId, videoId)
     }
 
+    /// Extracts `(cid, vid)` from Tencent Video URLs (`v.qq.com/x/cover/<cid>/<vid>.html` or `m.v.qq.com/x/m/play?cid=...&vid=...`).
+    public static func extractTencentIDs(from urlString: String) -> (clipId: String, videoId: String)? {
+        guard urlString.lowercased().contains("qq.com") else { return nil }
+        if let regex = try? NSRegularExpression(pattern: #"/x/cover/([a-zA-Z0-9]+)(?:/([a-zA-Z0-9]+))?\.html"#),
+           let match = regex.firstMatch(in: urlString, range: NSRange(urlString.startIndex..., in: urlString)),
+           let cidRange = Range(match.range(at: 1), in: urlString) {
+            let cid = String(urlString[cidRange])
+            let vid = match.range(at: 2).location != NSNotFound
+                ? Range(match.range(at: 2), in: urlString).map { String(urlString[$0]) } ?? ""
+                : ""
+            if !cid.isEmpty { return (cid, vid) }
+        }
+        if let comps = URLComponents(string: urlString), let items = comps.queryItems {
+            let cid = items.first(where: { $0.name == "cid" })?.value ?? ""
+            let vid = items.first(where: { $0.name == "vid" })?.value ?? ""
+            if !cid.isEmpty || !vid.isEmpty { return (cid, vid) }
+        }
+        return nil
+    }
+
     public static func defaultPlaybackHeaders() -> [String: String] {
         [
             "Referer": "https://www.mgtv.com/",
@@ -635,8 +819,8 @@ public enum MGTVResponseParser {
         ]
     }
 
-    /// Produces accurate human-readable labels ("第9期上", "第9期下", "第2集", "加更版", "抢鲜版", "下期预告")
-    /// instead of bare numbers or duplicate truncated labels.
+    /// Produces accurate human-readable labels ("第10期上", "第10期下", "真心话第1期", "加更第8期", "第2集", "下期预告")
+    /// and NEVER converts spin-off colon titles ("真心话：...") or raw list indexes into bogus "第33期" / "第3期".
     public static func resolveEpisodeLabel(
         t1: String,
         t2: String,
@@ -653,19 +837,27 @@ public enum MGTVResponseParser {
             return t4
         }
 
-        // 2. Explicit "第X期上/下" or "第X集" directly at the start of t2 (highest accuracy for Mango variety!).
+        // 2. Explicit "第X期上/下" or "第X集" directly in t2 (highest accuracy for Mango & Tencent variety!).
         if let matched = firstRegexMatch(#"第\d+[期集](?:[上中下])?"#, in: t2) {
+            if t2.contains("纯享") { return "\(matched)·纯享" }
+            if t2.contains("加更") { return "加更\(matched)" }
+            if t2.contains("抢鲜") || t2.contains("抢先") { return "抢鲜\(matched)" }
             return matched
         }
 
-        // 3. Special variety editions (加更版 / 抢鲜版 / 抢先看 / 先导片 / 纯享版 / 超前企划 / 会员版 / 彩蛋 / 预告).
-        for special in ["抢鲜版", "抢先看", "加更版", "加更", "先导片", "先导", "纯享版", "超前企划", "会员版", "彩蛋", "下期预告", "预告"] {
+        // 3. Special variety editions & spin-offs (真心话 / 加更版 / 抢鲜版 / 先导片 / 纯享版 / 超前企划 / 特辑 / 番外 / 陪看 / 预告).
+        let specialKeywords = [
+            "抢鲜版", "抢先看", "加更版", "加更", "真心话", "先导片上", "先导片下", "先导片", "先导",
+            "纯享版", "纯享", "超前企划", "超前", "会员版", "彩蛋", "特辑", "番外", "衍生",
+            "陪看", "幕后", "未播", "直拍", "下期预告", "预告"
+        ]
+        for special in specialKeywords {
             if t2.contains(special) || t1.contains(special) {
                 let shortTag = special.replacingOccurrences(of: "版", with: "")
                 if let matched = firstRegexMatch(#"第\d+[期集](?:[上中下])?"#, in: t3) {
                     return "\(shortTag)\(matched)"
                 }
-                return special
+                return shortTag
             }
         }
 
@@ -677,9 +869,16 @@ public enum MGTVResponseParser {
             return "下期预告"
         }
 
-        // 5. Fallback extract from t3 (preserving 上/中/下).
+        // 5. Colon-prefixed spin-off titles in t2 (e.g. "卧底日记：..." with t3 "...卧底日记第1期") should keep their prefix!
+        let colonPrefix = leadingLabelPrefix(t2)
         if let matched = firstRegexMatch(#"第\d+[期集](?:[上中下])?"#, in: t3) {
+            if let prefix = colonPrefix, !prefix.contains("第") {
+                return "\(prefix)\(matched)"
+            }
             return matched
+        }
+        if let prefix = colonPrefix, !prefix.isEmpty {
+            return prefix
         }
 
         // 6. If t1 already contains Chinese unit (集/期/话/番外/正片), keep it directly.
@@ -687,13 +886,25 @@ public enum MGTVResponseParser {
             return t1
         }
 
-        // 7. Numeric t1 fallback: use YYYY-MM-DD in t4 to distinguish variety ("期") vs drama ("集").
-        let num = t1.isEmpty ? "\(fallbackIndex)" : t1
+        // 7. Numeric t1 fallback: use YYYY-MM-DD in t4 to distinguish variety ("MM-DD期" / "第X期") vs drama ("第X集").
         let isDateFormat = firstRegexMatch(#"^\d{4}-\d{2}-\d{2}"#, in: t4) != nil
         if isDateFormat {
+            // If t1 is missing (e.g. variety/showlist) or suspiciously inflated vs air date, prefer MM-DD期.
+            if t1.isEmpty, let mmdd = firstRegexMatch(#"\d{2}-\d{2}$"#, in: String(t4.prefix(10))) {
+                return "\(mmdd)期"
+            }
+            let num = t1.isEmpty ? "\(fallbackIndex)" : t1
             return "第\(num)期"
         }
+        let num = t1.isEmpty ? "\(fallbackIndex)" : t1
         return "第\(num)集"
+    }
+
+    private static func leadingLabelPrefix(_ raw: String) -> String? {
+        guard let colonRange = raw.range(of: "：") ?? raw.range(of: ":") else { return nil }
+        let before = String(raw[..<colonRange.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard before.count >= 2 && before.count <= 6 else { return nil }
+        return before
     }
 
     private static func stripLeadingLabelPrefix(_ raw: String) -> String {

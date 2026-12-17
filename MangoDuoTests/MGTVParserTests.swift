@@ -258,4 +258,88 @@ final class MGTVParserTests: XCTestCase {
         XCTAssertFalse(guardObj.isKeepingAwake)
         XCTAssertEqual(appliedStates, [true, false])
     }
+
+    func testVarietySpinoffLabelDoesNotBecomeBogusEpisodeNumber() {
+        let label = MGTVResponseParser.resolveEpisodeLabel(
+            t1: "33",
+            t2: "真心话：许飞｜我找到了答案",
+            t3: "后会友期 真心话第1期：许飞 我找到了答案",
+            t4: "2026-12-15",
+            intact: "1",
+            fallbackIndex: 33
+        )
+        XCTAssertEqual(label, "真心话第1期")
+
+        let ep = MGTVEpisode(
+            videoId: "24889103",
+            clipId: "914227",
+            indexLabel: label,
+            title: "真心话：许飞｜我找到了答案",
+            subTitle: "许飞｜我找到了答案",
+            durationText: "35:43",
+            coverURL: "",
+            isVIP: true,
+            isTrailer: false
+        )
+        XCTAssertTrue(ep.isBonusOrExtra)
+        XCTAssertFalse(ep.isMainFeature)
+    }
+
+    func testTencentParsersAndLegacyShowMigration() throws {
+        let ids1 = MGTVResponseParser.extractTencentIDs(from: "https://v.qq.com/x/cover/mzc0020020cyvqh/r00418ld4f2.html")
+        XCTAssertEqual(ids1?.clipId, "mzc0020020cyvqh")
+        XCTAssertEqual(ids1?.videoId, "r00418ld4f2")
+
+        let ids2 = MGTVResponseParser.extractTencentIDs(from: "https://m.v.qq.com/x/m/play?cid=mzc002001bk7moh&vid=r4102opm7x3")
+        XCTAssertEqual(ids2?.clipId, "mzc002001bk7moh")
+        XCTAssertEqual(ids2?.videoId, "r4102opm7x3")
+
+        // Verify legacy persisted MGTVShow without `platform` decodes cleanly as `.mgtv`
+        let legacyJSON = """
+        {
+          "clipId": "914227",
+          "videoId": "24786521",
+          "title": "后会友期",
+          "subtitle": "真人秀",
+          "coverURL": "https://example.com/a.jpg",
+          "bannerURL": "https://example.com/a.jpg",
+          "badgeText": "VIP",
+          "score": "",
+          "updateInfo": "第10期",
+          "channelId": "1"
+        }
+        """
+        let decoded = try JSONDecoder().decode(MGTVShow.self, from: Data(legacyJSON.utf8))
+        XCTAssertEqual(decoded.platform, .mgtv)
+        XCTAssertEqual(decoded.clipId, "914227")
+
+        let tencentEpJSON = """
+        {
+          "data": {
+            "module_list_datas": [{
+              "module_datas": [{
+                "item_data_lists": {
+                  "item_datas": [
+                    {
+                      "item_params": {
+                        "vid": "r4102opm7x3",
+                        "title": "第1期上：出发团变落汤鸡",
+                        "play_title": "现在就出发 第1期上",
+                        "duration": "5417",
+                        "is_trailer": "0"
+                      }
+                    }
+                  ]
+                }
+              }]
+            }]
+          }
+        }
+        """
+        let epPage = TencentResponseParser.parseEpisodesPage(from: Data(tencentEpJSON.utf8), cid: "mzc002001bk7moh")
+        XCTAssertEqual(epPage.episodes.count, 1)
+        XCTAssertEqual(epPage.episodes[0].platform, .tencent)
+        XCTAssertEqual(epPage.episodes[0].indexLabel, "第1期上")
+        XCTAssertEqual(epPage.episodes[0].durationText, "90:17")
+    }
 }

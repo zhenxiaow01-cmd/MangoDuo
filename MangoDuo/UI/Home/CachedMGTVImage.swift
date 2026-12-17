@@ -30,7 +30,11 @@ public final class MGTVImageCache {
             return hit
         }
         var req = URLRequest(url: url)
-        req.setValue("https://www.mgtv.com/", forHTTPHeaderField: "Referer")
+        if urlString.contains("qpic.cn") || urlString.contains("qq.com") || urlString.contains("gtimg.cn") {
+            req.setValue("https://v.qq.com/", forHTTPHeaderField: "Referer")
+        } else {
+            req.setValue("https://www.mgtv.com/", forHTTPHeaderField: "Referer")
+        }
         req.setValue(
             "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1",
             forHTTPHeaderField: "User-Agent"

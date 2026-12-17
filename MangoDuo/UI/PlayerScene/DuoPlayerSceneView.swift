@@ -127,24 +127,6 @@ public struct DuoPlayerSceneView: View {
                 )
             }
 
-            // TV-style minimal floating clock & battery pill when HUD is hidden (avoids Duo right status ring)
-            if preferences.showFloatingClock
-                && !isGestureLocked
-                && (!showControls || session.isCleanScreen)
-                && session.activeEngine == .nativeAVPlayer {
-                VStack {
-                    HStack {
-                        PlayerFloatingClockPill()
-                            .padding(.leading, 14)
-                            .padding(.top, max(layout.topOcclusionInset + 8, 12))
-                        Spacer()
-                    }
-                    Spacer()
-                }
-                .allowsHitTesting(false)
-                .transition(.opacity)
-            }
-
             // Locked screen anti-mistouch pill (double-tap to unlock)
             if isGestureLocked {
                 if showUnlockHint {
@@ -314,220 +296,301 @@ public struct DuoPlayerSceneView: View {
 
     private func playerChromeOverlay(isVisible: Bool) -> some View {
         let topTrailingPadding: CGFloat = (isFullScreenExpanded && layout.posture == .innerLandscapeSplit) ? 74 : 14
+        let isTencent = session.activeShow?.platform == .tencent
+        let accentColor: Color = isTencent ? Color(red: 0.12, green: 0.78, blue: 0.96) : Color.orange
 
-        return VStack(spacing: 0) {
-            // Top bar with minimize-to-miniplayer + close + PiP + AirPlay + clean screen + expand
-            HStack(spacing: 8) {
-                Button {
-                    session.minimizeToMiniPlayer()
-                } label: {
-                    lightweightIconButton("chevron.down")
-                }
-
-                Button {
-                    session.dismissPlayer(keepAudioInBackground: preferences.backgroundAudioEnabled)
-                } label: {
-                    lightweightIconButton("xmark")
-                }
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(session.activeShow?.title ?? "芒多")
-                        .font(.subheadline.weight(.bold))
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-                    if let ep = session.currentEpisode {
-                        let qualitySuffix = session.selectedStream.map { " · \($0.qualityName)" } ?? ""
-                        Text("\(ep.displayTitle)\(qualitySuffix)")
-                            .font(.caption2)
-                            .foregroundStyle(.white.opacity(0.82))
-                            .lineLimit(1)
+        return ZStack {
+            // Large centered transport cluster when HUD is visible (effortless thumb tap in full-screen!)
+            if isVisible && !layout.posture.isHalfFolded && session.activeEngine == .nativeAVPlayer && !session.isBuffering {
+                HStack(spacing: isFullScreenExpanded ? 44 : 28) {
+                    Button {
+                        session.skip(by: -15)
+                        scheduleControlsAutoHide()
+                    } label: {
+                        Image(systemName: "gobackward.15")
+                            .font(.system(size: isFullScreenExpanded ? 24 : 20, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: isFullScreenExpanded ? 56 : 48, height: isFullScreenExpanded ? 56 : 48)
+                            .background(Color.black.opacity(0.50), in: Circle())
+                            .overlay(Circle().strokeBorder(.white.opacity(0.22), lineWidth: 0.9))
                     }
-                }
-
-                Spacer(minLength: 8)
-
-                if session.activeEngine == .nativeAVPlayer {
-                    AirPlayRoutePickerButton()
-                        .frame(width: 32, height: 32)
-                        .background(Color.black.opacity(0.46), in: Circle())
-                        .overlay(Circle().strokeBorder(.white.opacity(0.2), lineWidth: 0.8))
+                    .buttonStyle(.plain)
 
                     Button {
-                        session.togglePictureInPicture()
+                        session.togglePlayPause()
+                        scheduleControlsAutoHide()
                     } label: {
-                        lightweightIconButton("pip.enter")
+                        Image(systemName: session.isPlaying ? "pause.fill" : "play.fill")
+                            .font(.system(size: isFullScreenExpanded ? 32 : 26, weight: .bold))
+                            .foregroundStyle(.white)
+                            .offset(x: session.isPlaying ? 0 : 2)
+                            .frame(width: isFullScreenExpanded ? 74 : 62, height: isFullScreenExpanded ? 74 : 62)
+                            .background(
+                                LinearGradient(
+                                    colors: [accentColor.opacity(0.92), Color.black.opacity(0.70)],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                ),
+                                in: Circle()
+                            )
+                            .overlay(Circle().strokeBorder(.white.opacity(0.32), lineWidth: 1.2))
+                            .shadow(color: .black.opacity(0.45), radius: 12, x: 0, y: 4)
                     }
-                }
+                    .buttonStyle(.plain)
 
-                Button {
-                    withAnimation {
-                        isGestureLocked = true
-                        showControls = false
+                    Button {
+                        session.skip(by: 15)
+                        scheduleControlsAutoHide()
+                    } label: {
+                        Image(systemName: "goforward.15")
+                            .font(.system(size: isFullScreenExpanded ? 24 : 20, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: isFullScreenExpanded ? 56 : 48, height: isFullScreenExpanded ? 56 : 48)
+                            .background(Color.black.opacity(0.50), in: Circle())
+                            .overlay(Circle().strokeBorder(.white.opacity(0.22), lineWidth: 0.9))
                     }
-                    revealUnlockHintBriefly()
-                } label: {
-                    lightweightIconButton("lock.open")
-                }
-
-                Button {
-                    withAnimation { session.isCleanScreen.toggle() }
-                } label: {
-                    lightweightIconButton("eye.slash")
-                }
-
-                Button {
-                    withAnimation(.spring(duration: 0.25)) {
-                        isFullScreenExpanded.toggle()
-                    }
-                } label: {
-                    lightweightIconButton(isFullScreenExpanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                    .buttonStyle(.plain)
                 }
             }
-            .padding(.leading, 14)
-            .padding(.trailing, topTrailingPadding)
-            .padding(.top, max(layout.topOcclusionInset + 8, 12))
-            .padding(.bottom, 10)
-            .background(
-                LinearGradient(colors: [.black.opacity(0.75), .clear], startPoint: .top, endPoint: .bottom)
-            )
 
-            Spacer()
-
-            // Bottom transport bar (hidden in tabletop mode; visibility-gated so hidden HUD does zero scrub work)
-            if isVisible && !layout.posture.isHalfFolded && session.activeEngine == .nativeAVPlayer {
-                let shownTime = isDraggingSlider ? sliderPreviewTime : session.currentTime
-                let progressRatio = session.duration > 1 ? min(max(shownTime / session.duration, 0), 1) : 0
-
-                VStack(spacing: 4) {
-                    // Floating 16:9 live video thumbnail preview tracking the user's scrub position!
-                    if isDraggingSlider {
-                        GeometryReader { barGeo in
-                            let previewW: CGFloat = 168
-                            let halfW = previewW / 2
-                            let rawX = barGeo.size.width * progressRatio
-                            let clampedX = min(max(halfW, rawX), max(halfW, barGeo.size.width - halfW))
-                            ScrubThumbnailPreviewView(
-                                previewPlayer: session.scrubPreviewPlayer,
-                                isPreviewReady: session.isScrubPreviewReady,
-                                previewSeconds: sliderPreviewTime,
-                                duration: session.duration
-                            )
-                            .position(x: clampedX, y: 62)
-                        }
-                        .frame(height: 124)
-                        .transition(.opacity)
+            VStack(spacing: 0) {
+                // Enlarged Apple-HIG 40-42pt top bar buttons
+                HStack(spacing: 10) {
+                    Button {
+                        session.minimizeToMiniPlayer()
+                    } label: {
+                        lightweightIconButton("chevron.down")
                     }
 
-                    TapSeekProgressBar(
-                        currentTime: shownTime,
-                        duration: session.duration,
-                        trackHeight: 4.5,
-                        onScrubbingChanged: { scrubbing, preview in
-                            isDraggingSlider = scrubbing
-                            sliderPreviewTime = preview
-                            if scrubbing {
-                                autoHideTask?.cancel()
-                                session.seekScrubPreview(to: preview)
-                            } else {
-                                scheduleControlsAutoHide()
+                    Button {
+                        session.dismissPlayer(keepAudioInBackground: preferences.backgroundAudioEnabled)
+                    } label: {
+                        lightweightIconButton("xmark")
+                    }
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            if let platform = session.activeShow?.platform {
+                                Text(platform.shortBadge)
+                                    .font(.system(size: 10, weight: .heavy))
+                                    .foregroundStyle(.black)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(accentColor, in: Capsule())
                             }
-                        },
-                        onCommitSeek: { target in
-                            session.seek(to: target)
-                        }
-                    )
-
-                    HStack(spacing: 12) {
-                        Button {
-                            session.togglePlayPause()
-                            scheduleControlsAutoHide()
-                        } label: {
-                            Image(systemName: session.isPlaying ? "pause.fill" : "play.fill")
-                                .font(.title3)
+                            Text(session.activeShow?.title ?? "映多")
+                                .font(.subheadline.weight(.bold))
                                 .foregroundStyle(.white)
+                                .lineLimit(1)
                         }
-
-                        Button { session.playNextEpisode() } label: {
-                            Image(systemName: "forward.end.fill")
-                                .font(.callout)
-                                .foregroundStyle(.white)
+                        if let ep = session.currentEpisode {
+                            let qualitySuffix = session.selectedStream.map { " · \($0.qualityName)" } ?? ""
+                            Text("\(ep.indexLabel) \(ep.subTitle)\(qualitySuffix)")
+                                .font(.caption2)
+                                .foregroundStyle(.white.opacity(0.84))
+                                .lineLimit(1)
                         }
+                    }
 
-                        Text("\(PlayerGestureOverlay.formatTime(shownTime)) / \(PlayerGestureOverlay.formatTime(session.duration))")
-                            .font(.caption2.monospacedDigit())
-                            .foregroundStyle(.white.opacity(0.9))
+                    Spacer(minLength: 8)
 
-                        Spacer(minLength: 4)
-
-                        // One-tap VIP Quality Pill right on the player bar!
-                        if let streams = session.resolvedPlayback?.streams, !streams.isEmpty {
-                            Menu {
-                                ForEach(streams) { s in
-                                    Button {
-                                        session.switchQuality(s)
-                                    } label: {
-                                        let suffix = s.isVIPLocked ? " (需VIP)" : (session.selectedStream?.id == s.id ? " ✓" : "")
-                                        Text("\(s.qualityName)\(suffix)")
-                                    }
-                                }
-                            } label: {
-                                Text(session.selectedStream?.qualityName ?? "清晰度")
-                                    .font(.caption2.weight(.bold))
-                                    .foregroundStyle(.orange)
-                                    .padding(.horizontal, 9)
-                                    .padding(.vertical, 5)
-                                    .background(Color.black.opacity(0.52), in: Capsule())
-                                    .overlay(Capsule().strokeBorder(.orange.opacity(0.55), lineWidth: 0.8))
-                            }
-                        }
-
-                        Menu {
-                            ForEach([0.75, 1.0, 1.25, 1.5, 2.0], id: \.self) { r in
-                                Button("\(String(format: "%.2g", r))x") {
-                                    session.setPlaybackRate(r)
-                                }
-                            }
-                        } label: {
-                            Text("\(String(format: "%.2g", session.playbackRate))x")
-                                .font(.caption2.weight(.bold))
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 9)
-                                .padding(.vertical, 5)
-                                .background(Color.black.opacity(0.52), in: Capsule())
-                                .overlay(Capsule().strokeBorder(.white.opacity(0.22), lineWidth: 0.7))
-                        }
+                    if session.activeEngine == .nativeAVPlayer {
+                        AirPlayRoutePickerButton()
+                            .frame(width: 40, height: 40)
+                            .background(Color.black.opacity(0.48), in: Circle())
+                            .overlay(Circle().strokeBorder(.white.opacity(0.22), lineWidth: 0.8))
 
                         Button {
-                            preferences.danmakuEnabled.toggle()
+                            session.togglePictureInPicture()
                         } label: {
-                            Text(preferences.danmakuEnabled ? "弹开" : "弹关")
-                                .font(.caption2.weight(.bold))
-                                .foregroundStyle(preferences.danmakuEnabled ? .orange : .white.opacity(0.75))
-                                .padding(.horizontal, 9)
-                                .padding(.vertical, 5)
-                                .background(Color.black.opacity(0.52), in: Capsule())
-                                .overlay(Capsule().strokeBorder(.white.opacity(0.22), lineWidth: 0.7))
+                            lightweightIconButton("pip.enter")
                         }
+                    }
+
+                    Button {
+                        withAnimation {
+                            isGestureLocked = true
+                            showControls = false
+                        }
+                        revealUnlockHintBriefly()
+                    } label: {
+                        lightweightIconButton("lock.open")
+                    }
+
+                    Button {
+                        withAnimation { session.isCleanScreen.toggle() }
+                    } label: {
+                        lightweightIconButton("eye.slash")
+                    }
+
+                    Button {
+                        withAnimation(.spring(duration: 0.25)) {
+                            isFullScreenExpanded.toggle()
+                        }
+                    } label: {
+                        lightweightIconButton(isFullScreenExpanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
                     }
                 }
                 .padding(.leading, 14)
                 .padding(.trailing, topTrailingPadding)
+                .padding(.top, max(layout.topOcclusionInset + 8, 12))
                 .padding(.bottom, 12)
-                .padding(.top, 16)
                 .background(
-                    LinearGradient(colors: [.clear, .black.opacity(0.82)], startPoint: .top, endPoint: .bottom)
+                    LinearGradient(colors: [.black.opacity(0.78), .clear], startPoint: .top, endPoint: .bottom)
                 )
+
+                Spacer()
+
+                // Enlarged Bottom Transport Bar (44pt HIG buttons + spacious pills)
+                if isVisible && !layout.posture.isHalfFolded && session.activeEngine == .nativeAVPlayer {
+                    let shownTime = isDraggingSlider ? sliderPreviewTime : session.currentTime
+                    let progressRatio = session.duration > 1 ? min(max(shownTime / session.duration, 0), 1) : 0
+
+                    VStack(spacing: 6) {
+                        if isDraggingSlider {
+                            GeometryReader { barGeo in
+                                let previewW: CGFloat = 168
+                                let halfW = previewW / 2
+                                let rawX = barGeo.size.width * progressRatio
+                                let clampedX = min(max(halfW, rawX), max(halfW, barGeo.size.width - halfW))
+                                ScrubThumbnailPreviewView(
+                                    previewPlayer: session.scrubPreviewPlayer,
+                                    isPreviewReady: session.isScrubPreviewReady,
+                                    previewSeconds: sliderPreviewTime,
+                                    duration: session.duration
+                                )
+                                .position(x: clampedX, y: 62)
+                            }
+                            .frame(height: 124)
+                            .transition(.opacity)
+                        }
+
+                        TapSeekProgressBar(
+                            currentTime: shownTime,
+                            duration: session.duration,
+                            trackHeight: isFullScreenExpanded ? 6.0 : 5.0,
+                            onScrubbingChanged: { scrubbing, preview in
+                                isDraggingSlider = scrubbing
+                                sliderPreviewTime = preview
+                                if scrubbing {
+                                    autoHideTask?.cancel()
+                                    session.seekScrubPreview(to: preview)
+                                } else {
+                                    scheduleControlsAutoHide()
+                                }
+                            },
+                            onCommitSeek: { target in
+                                session.seek(to: target)
+                            }
+                        )
+
+                        HStack(spacing: 10) {
+                            Button {
+                                session.togglePlayPause()
+                                scheduleControlsAutoHide()
+                            } label: {
+                                Image(systemName: session.isPlaying ? "pause.fill" : "play.fill")
+                                    .font(.title2.weight(.semibold))
+                                    .foregroundStyle(.white)
+                                    .frame(width: 44, height: 44)
+                                    .background(Color.white.opacity(0.12), in: Circle())
+                                    .contentShape(Circle())
+                            }
+                            .buttonStyle(.plain)
+
+                            Button {
+                                session.playNextEpisode()
+                                scheduleControlsAutoHide()
+                            } label: {
+                                Image(systemName: "forward.end.fill")
+                                    .font(.title3.weight(.semibold))
+                                    .foregroundStyle(.white)
+                                    .frame(width: 44, height: 44)
+                                    .background(Color.white.opacity(0.10), in: Circle())
+                                    .contentShape(Circle())
+                            }
+                            .buttonStyle(.plain)
+
+                            Text("\(PlayerGestureOverlay.formatTime(shownTime)) / \(PlayerGestureOverlay.formatTime(session.duration))")
+                                .font(.caption.monospacedDigit().weight(.medium))
+                                .foregroundStyle(.white.opacity(0.92))
+                                .padding(.leading, 2)
+
+                            Spacer(minLength: 4)
+
+                            if let streams = session.resolvedPlayback?.streams, !streams.isEmpty {
+                                Menu {
+                                    ForEach(streams) { s in
+                                        Button {
+                                            session.switchQuality(s)
+                                        } label: {
+                                            let suffix = s.isVIPLocked ? " (需VIP)" : (session.selectedStream?.id == s.id ? " ✓" : "")
+                                            Text("\(s.qualityName)\(suffix)")
+                                        }
+                                    }
+                                } label: {
+                                    Text(session.selectedStream?.qualityName ?? "清晰度")
+                                        .font(.caption.weight(.bold))
+                                        .foregroundStyle(accentColor)
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 8)
+                                        .background(Color.black.opacity(0.56), in: Capsule())
+                                        .overlay(Capsule().strokeBorder(accentColor.opacity(0.55), lineWidth: 0.9))
+                                }
+                            }
+
+                            Menu {
+                                ForEach([0.75, 1.0, 1.25, 1.5, 2.0], id: \.self) { r in
+                                    Button("\(String(format: "%.2g", r))x") {
+                                        session.setPlaybackRate(r)
+                                    }
+                                }
+                            } label: {
+                                Text("\(String(format: "%.2g", session.playbackRate))x")
+                                    .font(.caption.weight(.bold))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 8)
+                                    .background(Color.black.opacity(0.56), in: Capsule())
+                                    .overlay(Capsule().strokeBorder(.white.opacity(0.24), lineWidth: 0.8))
+                            }
+
+                            Button {
+                                preferences.danmakuEnabled.toggle()
+                                scheduleControlsAutoHide()
+                            } label: {
+                                Text(preferences.danmakuEnabled ? "弹开" : "弹关")
+                                    .font(.caption.weight(.bold))
+                                    .foregroundStyle(preferences.danmakuEnabled ? accentColor : .white.opacity(0.8))
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 8)
+                                    .background(Color.black.opacity(0.56), in: Capsule())
+                                    .overlay(Capsule().strokeBorder(.white.opacity(0.24), lineWidth: 0.8))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.leading, 14)
+                    .padding(.trailing, topTrailingPadding)
+                    .padding(.bottom, isFullScreenExpanded ? 18 : 12)
+                    .padding(.top, 16)
+                    .background(
+                        LinearGradient(colors: [.clear, .black.opacity(0.84)], startPoint: .top, endPoint: .bottom)
+                    )
+                }
             }
         }
     }
 
     private func lightweightIconButton(_ systemName: String) -> some View {
-        Image(systemName: systemName)
-            .font(.footnote.weight(.semibold))
+        let size: CGFloat = isFullScreenExpanded ? 42 : 40
+        return Image(systemName: systemName)
+            .font(.system(size: isFullScreenExpanded ? 16 : 15, weight: .semibold))
             .foregroundStyle(.white)
-            .frame(width: 32, height: 32)
-            .background(Color.black.opacity(0.46), in: Circle())
-            .overlay(Circle().strokeBorder(.white.opacity(0.2), lineWidth: 0.8))
+            .frame(width: size, height: size)
+            .background(Color.black.opacity(0.48), in: Circle())
+            .overlay(Circle().strokeBorder(.white.opacity(0.22), lineWidth: 0.85))
+            .contentShape(Circle())
     }
 
     @ViewBuilder
@@ -902,54 +965,6 @@ public struct DuoPlayerSceneView: View {
                 }
             }
             .padding(14)
-        }
-    }
-}
-
-/// Minimal TV-style floating time & battery pill rendered on a low-power 30s schedule
-/// so full-screen binge watchers can glance at time/battery without leaving playback.
-private struct PlayerFloatingClockPill: View {
-    private static let formatter: DateFormatter = {
-        let f = DateFormatter()
-        f.dateFormat = "HH:mm"
-        return f
-    }()
-
-    var body: some View {
-        TimelineView(.periodic(from: .now, by: 30)) { context in
-            let level = UIDevice.current.batteryLevel
-            HStack(spacing: 6) {
-                Text(Self.formatter.string(from: context.date))
-                    .font(.caption2.monospacedDigit().weight(.semibold))
-                if level >= 0 {
-                    let pct = Int((level * 100).rounded())
-                    HStack(spacing: 2) {
-                        Image(systemName: batteryIconName(for: level))
-                            .font(.system(size: 10, weight: .semibold))
-                        Text("\(pct)%")
-                            .font(.caption2.monospacedDigit().weight(.medium))
-                    }
-                    .foregroundStyle(pct <= 20 ? Color.orange : Color.white.opacity(0.82))
-                }
-            }
-            .foregroundStyle(.white.opacity(0.88))
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .background(Color.black.opacity(0.42), in: Capsule())
-            .overlay(Capsule().strokeBorder(.white.opacity(0.14), lineWidth: 0.6))
-        }
-        .onAppear {
-            UIDevice.current.isBatteryMonitoringEnabled = true
-        }
-    }
-
-    private func batteryIconName(for level: Float) -> String {
-        switch level {
-        case 0.85...: return "battery.100"
-        case 0.60...: return "battery.75"
-        case 0.35...: return "battery.50"
-        case 0.15...: return "battery.25"
-        default: return "battery.0"
         }
     }
 }

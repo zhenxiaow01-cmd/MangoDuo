@@ -2,13 +2,21 @@ import SwiftUI
 
 public struct PosterCardView: View {
     public let show: MGTVShow
+    public let showPlatformBadge: Bool
 
-    public init(show: MGTVShow) {
+    public init(show: MGTVShow, showPlatformBadge: Bool = false) {
         self.show = show
+        self.showPlatformBadge = showPlatformBadge
+    }
+
+    private var platformAccent: Color {
+        show.platform == .tencent
+            ? Color(red: 0.08, green: 0.78, blue: 0.96)
+            : Color(red: 1.0, green: 0.52, blue: 0.14)
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 7) {
             Color.clear
                 .aspectRatio(0.72, contentMode: .fit)
                 .overlay {
@@ -18,6 +26,23 @@ public struct PosterCardView: View {
                     .transition(.opacity)
                 }
                 .clipped()
+                .overlay(alignment: .topLeading) {
+                    if showPlatformBadge {
+                        HStack(spacing: 4) {
+                            Circle()
+                                .fill(platformAccent)
+                                .frame(width: 6, height: 6)
+                            Text(show.platform.shortBadge)
+                                .font(.system(size: 9.5, weight: .bold))
+                                .foregroundStyle(.white)
+                        }
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(Color.black.opacity(0.68), in: Capsule())
+                        .overlay(Capsule().strokeBorder(platformAccent.opacity(0.45), lineWidth: 0.6))
+                        .padding(7)
+                    }
+                }
                 .overlay(alignment: .bottomLeading) {
                     if !show.updateInfo.isEmpty || !show.score.isEmpty {
                         HStack(spacing: 6) {
@@ -27,18 +52,22 @@ public struct PosterCardView: View {
                                     .lineLimit(1)
                             }
                             Spacer(minLength: 4)
-                            if !show.score.isEmpty {
+                            if !show.score.isEmpty && show.score != "0" && show.score != "0.0" {
                                 Text(show.score)
                                     .font(.caption2.weight(.heavy))
                                     .foregroundStyle(Color(red: 1.0, green: 0.72, blue: 0.25))
                             }
                         }
-                        .foregroundStyle(.white.opacity(0.95))
+                        .foregroundStyle(.white.opacity(0.96))
                         .padding(.horizontal, 8)
-                        .padding(.vertical, 6)
+                        .padding(.vertical, 7)
                         .background(
                             LinearGradient(
-                                colors: [.clear, .black.opacity(0.86)],
+                                stops: [
+                                    .init(color: .clear, location: 0.0),
+                                    .init(color: .black.opacity(0.55), location: 0.45),
+                                    .init(color: .black.opacity(0.90), location: 1.0)
+                                ],
                                 startPoint: .top,
                                 endPoint: .bottom
                             )
@@ -51,13 +80,13 @@ public struct PosterCardView: View {
                             .padding(7)
                     }
                 }
-                .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
                 .overlay(
-                    RoundedRectangle(cornerRadius: 13, style: .continuous)
-                        .strokeBorder(.white.opacity(0.11), lineWidth: 0.8)
+                    RoundedRectangle(cornerRadius: 15, style: .continuous)
+                        .strokeBorder(.white.opacity(0.13), lineWidth: 0.8)
                 )
-                .shadow(color: .black.opacity(0.28), radius: 6, x: 0, y: 3)
-                .contentShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+                .shadow(color: .black.opacity(0.32), radius: 8, x: 0, y: 4)
+                .contentShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
 
             Text(show.title)
                 .font(.subheadline.weight(.semibold))

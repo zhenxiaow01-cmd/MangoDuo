@@ -157,36 +157,64 @@ public final class MGTVNativeAPI {
         return enrichedPairs.map(\.1)
     }
 
-    /// Fetches episodes with accurate pagination (`size=30` matching Mango TV's server cap)
-    /// and merges the latest month from `variety/showlist` on page 1 so newly published episodes
-    /// appear immediately with zero cache lag.
+    /// Fetches episodes with automatic multi-page aggregation on page 1 (up to 4 pages / 120 items
+    /// fetched concurrently via TaskGroup) so long variety seasons NEVER stop at item 30 (e.g. 第9期)
+    /// and latest aired episodes (第10期上/下) always appear in true chronological order!
     public func fetchEpisodesPage(clipId: String, videoId: String, page: Int = 1) async throws -> MGTVEpisodePage {
-        var parts = ["version=5.5.35", "page=\(page)", "size=30", "platform=4", "_support=10000000"]
-        if !videoId.isEmpty { parts.append("video_id=\(videoId)") }
-        if !clipId.isEmpty { parts.append("collection_id=\(clipId)") }
-        let url = "https://pcweb.api.mgtv.com/episode/list?" + parts.joined(separator: "&")
-        let data = try await fetchData(urlString: url, includeCookies: true)
-        let primaryPage = MGTVResponseParser.parseEpisodesPage(from: data, clipId: clipId)
+        let primaryPage = try await fetchRawEpisodeListPage(clipId: clipId, videoId: videoId, page: page)
 
         guard page == 1, !clipId.isEmpty else {
             return primaryPage
         }
 
-        // Merge freshest items from Mango TV's monthly `variety/showlist` endpoint so newly aired
-        // episodes / bonus clips appear immediately even if `episode/list` lags behind.
         var merged = primaryPage.episodes
         var existingIds = Set(merged.map(\.videoId))
+        let totalPages = primaryPage.totalPages
+        let eagerUpperPage = min(totalPages, 4)
 
-        let showlistURL = "https://pcweb.api.mgtv.com/variety/showlist?collection_id=\(clipId)&page=1&size=50&_support=10000000"
+        if eagerUpperPage >= 2 {
+            let extraPages: [(Int, [MGTVEpisode])] = await withTaskGroup(of: (Int, [MGTVEpisode]).self) { group in
+                for p in 2...eagerUpperPage {
+                    group.addTask {
+                        let res = try? await self.fetchRawEpisodeListPage(clipId: clipId, videoId: videoId, page: p)
+                        return (p, res?.episodes ?? [])
+                    }
+                }
+                var out: [(Int, [MGTVEpisode])] = []
+                for await item in group {
+                    out.append(item)
+                }
+                return out.sorted { $0.0 < $1.0 }
+            }
+            for (_, pageEps) in extraPages {
+                for ep in pageEps where !existingIds.contains(ep.videoId) {
+                    existingIds.insert(ep.videoId)
+                    merged.append(ep)
+                }
+            }
+        }
+
+        // Merge any brand-new same-day episode from Mango TV's `variety/showlist` if `episode/list` lags behind.
+        let showlistURL = "https://pcweb.api.mgtv.com/variety/showlist?collection_id=\(clipId)&platform=4&packge_id=0&_support=10000000"
         if let showData = try? await fetchData(urlString: showlistURL, includeCookies: true) {
             let latestMonthEps = MGTVResponseParser.parseEpisodesPage(from: showData, clipId: clipId).episodes
-            // `variety/showlist` is newest-first; reverse so newly appended items stay chronological.
             for ep in latestMonthEps.reversed() where !existingIds.contains(ep.videoId) {
                 existingIds.insert(ep.videoId)
                 merged.append(ep)
             }
         }
-        return MGTVEpisodePage(episodes: merged, hasMore: primaryPage.hasMore)
+
+        let remainingMore = totalPages > eagerUpperPage
+        return MGTVEpisodePage(episodes: merged, hasMore: remainingMore, totalPages: totalPages)
+    }
+
+    private func fetchRawEpisodeListPage(clipId: String, videoId: String, page: Int) async throws -> MGTVEpisodePage {
+        var parts = ["version=5.5.35", "page=\(page)", "size=30", "platform=4", "_support=10000000"]
+        if !videoId.isEmpty { parts.append("video_id=\(videoId)") }
+        if !clipId.isEmpty { parts.append("collection_id=\(clipId)") }
+        let url = "https://pcweb.api.mgtv.com/episode/list?" + parts.joined(separator: "&")
+        let data = try await fetchData(urlString: url, includeCookies: true)
+        return MGTVResponseParser.parseEpisodesPage(from: data, clipId: clipId)
     }
 
     public func fetchEpisodes(clipId: String, videoId: String, page: Int = 1, size: Int = 30) async throws -> [MGTVEpisode] {

@@ -18,44 +18,53 @@ public final class MGTVDataService: ObservableObject {
     @Published public var lastErrorMessage: String? = nil
 
     private let api: MGTVNativeAPI
+    private let tencentAPI: TencentVideoAPI
     private let historyKey = "md.watchHistory.v1"
     private let episodeProgressKey = "md.episodeProgress.v1"
     private let episodePositionKey = "md.episodePosition.v1"
     private let favoritesKey = "md.favorites.v1"
     private let searchKey = "md.searchHistory.v1"
 
-    public init(api: MGTVNativeAPI = .shared) {
+    public init(api: MGTVNativeAPI = .shared, tencentAPI: TencentVideoAPI = .shared) {
         self.api = api
+        self.tencentAPI = tencentAPI
         loadLocalState()
     }
 
-    public func feedKey(channelId: String, sort: MGTVFeedSort, kindId: String = "a1") -> String {
+    public func feedKey(platform: MediaPlatform = .mgtv, channelId: String, sort: MGTVFeedSort, kindId: String = "a1") -> String {
         let effectiveKind = kindId.isEmpty ? "a1" : kindId
-        return "\(channelId)-\(sort.rawValue)-\(effectiveKind)"
+        return "\(platform.rawValue)-\(channelId)-\(sort.rawValue)-\(effectiveKind)"
     }
 
-    public func subGenres(for channelId: String) -> [MGTVSubGenre] {
-        channelSubGenres[channelId] ?? [.all]
+    public func subGenres(for channelId: String, platform: MediaPlatform = .mgtv) -> [MGTVSubGenre] {
+        channelSubGenres["\(platform.rawValue)-\(channelId)"] ?? [.all]
     }
 
-    public func loadSubGenresIfNeeded(for channelId: String) async {
-        guard channelId != "1000" else { return }
-        if let existing = channelSubGenres[channelId], existing.count > 1 {
+    public func loadSubGenresIfNeeded(for channelId: String, platform: MediaPlatform = .mgtv) async {
+        let subKey = "\(platform.rawValue)-\(channelId)"
+        if let existing = channelSubGenres[subKey], existing.count > 1 {
             return
         }
-        if let loaded = try? await api.fetchChannelSubGenres(channelId: channelId), !loaded.isEmpty {
-            channelSubGenres[channelId] = loaded
+        switch platform {
+        case .mgtv:
+            guard channelId != "1000" else { return }
+            if let loaded = try? await api.fetchChannelSubGenres(channelId: channelId), !loaded.isEmpty {
+                channelSubGenres[subKey] = loaded
+            }
+        case .tencent:
+            // Tencent Video sub-genres arrive alongside `loadChannel`, so this is automatically populated.
+            break
         }
     }
 
-    public func shows(for channelId: String, sort: MGTVFeedSort = .hot, kindId: String = "a1") -> [MGTVShow] {
-        channelFeeds[feedKey(channelId: channelId, sort: sort, kindId: kindId)] ?? []
+    public func shows(for channelId: String, sort: MGTVFeedSort = .hot, kindId: String = "a1", platform: MediaPlatform = .mgtv) -> [MGTVShow] {
+        channelFeeds[feedKey(platform: platform, channelId: channelId, sort: sort, kindId: kindId)] ?? []
     }
 
-    /// Returns same-channel related recommendations for the Single-Movie Cinema Detail card.
+    /// Returns same-platform related recommendations for the Single-Movie Cinema Detail card.
     public func relatedShows(for show: MGTVShow, limit: Int = 6) -> [MGTVShow] {
-        let preferredPool = shows(for: show.channelId, sort: .hot)
-        let fallbackPool = channelFeeds.values.flatMap { $0 }
+        let preferredPool = shows(for: show.channelId, sort: .hot, platform: show.platform)
+        let fallbackPool = channelFeeds.values.flatMap { $0 }.filter { $0.platform == show.platform }
         var seen: Set<String> = [show.clipId]
         var result: [MGTVShow] = []
         for candidate in (preferredPool + fallbackPool) {
@@ -71,9 +80,10 @@ public final class MGTVDataService: ObservableObject {
         sort: MGTVFeedSort = .hot,
         kindId: String = "a1",
         page: Int = 1,
-        forceRefresh: Bool = false
+        forceRefresh: Bool = false,
+        platform: MediaPlatform = .mgtv
     ) async {
-        let key = feedKey(channelId: channelId, sort: sort, kindId: kindId)
+        let key = feedKey(platform: platform, channelId: channelId, sort: sort, kindId: kindId)
         if !forceRefresh, page == 1, let cached = channelFeeds[key], !cached.isEmpty {
             return
         }
@@ -82,64 +92,100 @@ public final class MGTVDataService: ObservableObject {
         defer { isLoadingChannel = false }
 
         do {
-            let parsed = try await api.fetchChannelFeed(channelId: channelId, sort: sort, kindId: kindId, page: page)
+            let parsed: [MGTVShow]
+            switch platform {
+            case .mgtv:
+                parsed = try await api.fetchChannelFeed(channelId: channelId, sort: sort, kindId: kindId, page: page)
+            case .tencent:
+                let result = try await tencentAPI.fetchChannelFeed(channelId: channelId, sort: sort, kindId: kindId, page: page)
+                parsed = result.shows
+                if result.subGenres.count > 1 {
+                    channelSubGenres["\(platform.rawValue)-\(channelId)"] = result.subGenres
+                }
+            }
+
             if page == 1 {
-                channelFeeds[key] = parsed.isEmpty ? Self.fallbackFeaturedShows(channelId: channelId) : parsed
+                if !parsed.isEmpty {
+                    channelFeeds[key] = parsed
+                } else if platform == .mgtv {
+                    channelFeeds[key] = Self.fallbackFeaturedShows(channelId: channelId)
+                }
             } else {
                 var current = channelFeeds[key] ?? []
-                let existingIds = Set(current.map(\.clipId))
-                current.append(contentsOf: parsed.filter { !existingIds.contains($0.clipId) })
+                let existingIds = Set(current.map(\.id))
+                current.append(contentsOf: parsed.filter { !existingIds.contains($0.id) })
                 channelFeeds[key] = current
             }
         } catch {
-            lastErrorMessage = "拉取频道内容失败：\(error.localizedDescription)"
-            if (channelFeeds[key] ?? []).isEmpty {
+            lastErrorMessage = "拉取\(platform.displayName)内容失败：\(error.localizedDescription)"
+            if (channelFeeds[key] ?? []).isEmpty && platform == .mgtv {
                 channelFeeds[key] = Self.fallbackFeaturedShows(channelId: channelId)
             }
         }
     }
 
-    public func search(keyword: String, page: Int = 1) async -> [MGTVShow] {
+    /// Dual-platform concurrent search across Mango TV and Tencent Video (or filtered to a single platform).
+    public func search(keyword: String, platformFilter: MediaPlatform? = nil, page: Int = 1) async -> [MGTVShow] {
         let trimmed = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
         recordSearchKeyword(trimmed)
 
-        do {
-            let onlineResults = try await api.search(keyword: trimmed)
-            if !onlineResults.isEmpty {
-                return onlineResults
+        async let mgtvTask: [MGTVShow] = {
+            guard platformFilter == nil || platformFilter == .mgtv else { return [] }
+            return (try? await self.api.search(keyword: trimmed)) ?? []
+        }()
+        async let tencentTask: [MGTVShow] = {
+            guard platformFilter == nil || platformFilter == .tencent else { return [] }
+            return (try? await self.tencentAPI.search(keyword: trimmed)) ?? []
+        }()
+
+        let (mgtvResults, tencentResults) = await (mgtvTask, tencentTask)
+
+        // Interleave results cleanly when searching both platforms so both show up above the fold!
+        var combined: [MGTVShow] = []
+        var seen: Set<String> = []
+        let maxCount = max(mgtvResults.count, tencentResults.count)
+        for i in 0..<maxCount {
+            if i < mgtvResults.count, seen.insert(mgtvResults[i].id).inserted {
+                combined.append(mgtvResults[i])
             }
-        } catch {
-            lastErrorMessage = "搜索失败：\(error.localizedDescription)"
+            if i < tencentResults.count, seen.insert(tencentResults[i].id).inserted {
+                combined.append(tencentResults[i])
+            }
+        }
+        if !combined.isEmpty {
+            return combined
         }
 
         // Local fuzzy fallback across already-loaded channel feeds so users never hit an empty page.
         let allLoaded = channelFeeds.values.flatMap { $0 }
-        var seen: Set<String> = []
         return allLoaded.filter { show in
+            if let filter = platformFilter, show.platform != filter { return false }
             guard show.title.localizedCaseInsensitiveContains(trimmed) ||
                   show.subtitle.localizedCaseInsensitiveContains(trimmed) else { return false }
-            return seen.insert(show.clipId).inserted
+            return seen.insert(show.id).inserted
         }
     }
 
-    public func fetchEpisodesPage(clipId: String, videoId: String, page: Int = 1) async -> MGTVEpisodePage {
+    public func fetchEpisodesPage(clipId: String, videoId: String, page: Int = 1, platform: MediaPlatform = .mgtv) async -> MGTVEpisodePage {
         do {
-            return try await api.fetchEpisodesPage(clipId: clipId, videoId: videoId, page: page)
+            switch platform {
+            case .mgtv:
+                return try await api.fetchEpisodesPage(clipId: clipId, videoId: videoId, page: page)
+            case .tencent:
+                return try await tencentAPI.fetchEpisodesPage(cid: clipId, page: page)
+            }
         } catch {
             return MGTVEpisodePage(episodes: [], hasMore: false)
         }
     }
 
-    public func fetchEpisodes(clipId: String, videoId: String, page: Int = 1, size: Int = 30) async -> [MGTVEpisode] {
-        do {
-            return try await api.fetchEpisodes(clipId: clipId, videoId: videoId, page: page, size: size)
-        } catch {
-            return []
-        }
+    public func fetchEpisodes(clipId: String, videoId: String, page: Int = 1, size: Int = 30, platform: MediaPlatform = .mgtv) async -> [MGTVEpisode] {
+        await fetchEpisodesPage(clipId: clipId, videoId: videoId, page: page, platform: platform).episodes
     }
 
-    public func fetchComments(videoId: String, page: Int = 1) async -> [MGTVComment] {
+    public func fetchComments(videoId: String, page: Int = 1, platform: MediaPlatform = .mgtv) async -> [MGTVComment] {
+        guard platform == .mgtv else { return [] }
         do {
             return try await api.fetchComments(videoId: videoId, page: page)
         } catch {
@@ -147,8 +193,13 @@ public final class MGTVDataService: ObservableObject {
         }
     }
 
-    public func resolvePlayback(clipId: String, videoId: String, title: String) async -> MGTVResolvedPlayback {
-        await api.resolvePlayback(clipId: clipId, videoId: videoId, title: title)
+    public func resolvePlayback(clipId: String, videoId: String, title: String, platform: MediaPlatform = .mgtv) async -> MGTVResolvedPlayback {
+        switch platform {
+        case .mgtv:
+            return await api.resolvePlayback(clipId: clipId, videoId: videoId, title: title)
+        case .tencent:
+            return await tencentAPI.resolvePlayback(cid: clipId, vid: videoId, title: title)
+        }
     }
 
     public func saveWatchProgress(_ record: MGTVWatchRecord) {
@@ -180,7 +231,7 @@ public final class MGTVDataService: ObservableObject {
     }
 
     public func toggleFavorite(_ show: MGTVShow) {
-        if let idx = favorites.firstIndex(where: { $0.clipId == show.clipId && !show.clipId.isEmpty }) {
+        if let idx = favorites.firstIndex(where: { $0.clipId == show.clipId && $0.platform == show.platform && !show.clipId.isEmpty }) {
             favorites.remove(at: idx)
         } else {
             favorites.insert(show, at: 0)
@@ -189,7 +240,17 @@ public final class MGTVDataService: ObservableObject {
     }
 
     public func isFavorite(_ show: MGTVShow) -> Bool {
-        favorites.contains { $0.clipId == show.clipId && !show.clipId.isEmpty }
+        favorites.contains { $0.clipId == show.clipId && $0.platform == show.platform && !show.clipId.isEmpty }
+    }
+
+    public func removeWatchRecord(_ record: MGTVWatchRecord) {
+        watchHistory.removeAll { $0.id == record.id }
+        persistLocalState()
+    }
+
+    public func clearWatchHistory() {
+        watchHistory.removeAll()
+        persistLocalState()
     }
 
     public func clearSearchHistory() {

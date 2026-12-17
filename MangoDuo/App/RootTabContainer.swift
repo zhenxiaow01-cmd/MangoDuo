@@ -98,11 +98,17 @@ public struct RootTabContainer: View {
     }
 }
 
-/// Favorites and watch history screen with instant resume.
+/// Favorites and watch history screen with instant resume, dual-platform badges,
+/// individual removal context menus, and one-tap history clear.
 private struct LibraryView: View {
     let layout: DuoResolvedLayout
     @ObservedObject var dataService: MGTVDataService
     @ObservedObject var playbackSession: PlaybackSessionStore
+    @State private var showClearHistoryConfirm: Bool = false
+
+    private var trailingInset: CGFloat {
+        layout.posture == .innerLandscapeSplit ? 74 : 16
+    }
 
     var body: some View {
         NavigationStack {
@@ -110,9 +116,18 @@ private struct LibraryView: View {
                 VStack(alignment: .leading, spacing: 24) {
                     if !dataService.watchHistory.isEmpty {
                         VStack(alignment: .leading, spacing: 12) {
-                            Text("继续观看")
-                                .font(.title3.weight(.bold))
-                                .padding(.horizontal)
+                            HStack {
+                                Text("继续观看")
+                                    .font(.title3.weight(.bold))
+                                Spacer()
+                                Button("清空记录") {
+                                    showClearHistoryConfirm = true
+                                }
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                            }
+                            .padding(.leading, 16)
+                            .padding(.trailing, trailingInset)
 
                             ScrollView(.horizontal, showsIndicators: false) {
                                 LazyHStack(spacing: 14) {
@@ -123,47 +138,84 @@ private struct LibraryView: View {
                                             ContinueWatchingCard(record: record)
                                         }
                                         .buttonStyle(.plain)
+                                        .contextMenu {
+                                            Button(role: .destructive) {
+                                                dataService.removeWatchRecord(record)
+                                            } label: {
+                                                Label("删除这条记录", systemImage: "trash")
+                                            }
+                                        }
                                     }
                                 }
-                                .padding(.horizontal)
+                                .padding(.leading, 16)
+                                .padding(.trailing, trailingInset)
                             }
                         }
                     }
 
                     VStack(alignment: .leading, spacing: 12) {
-                        Text("我的追剧收藏")
-                            .font(.title3.weight(.bold))
-                            .padding(.horizontal)
+                        HStack {
+                            Text("我的追剧收藏")
+                                .font(.title3.weight(.bold))
+                            if !dataService.favorites.isEmpty {
+                                Text("\(dataService.favorites.count)")
+                                    .font(.caption.weight(.bold))
+                                    .foregroundStyle(.orange)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 2)
+                                    .background(Color.orange.opacity(0.15), in: Capsule())
+                            }
+                        }
+                        .padding(.leading, 16)
+                        .padding(.trailing, trailingInset)
 
                         if dataService.favorites.isEmpty {
                             ContentUnavailableView(
                                 "还没有收藏剧集",
                                 systemImage: "bookmark",
-                                description: Text("在播放页点击收藏，即可在这里快速追更")
+                                description: Text("在首页或播放页点击收藏，芒果TV 与腾讯视频剧集都会同步在这里")
                             )
                             .padding(.vertical, 40)
                         } else {
+                            let gridCount = layout.posture == .innerLandscapeSplit
+                                ? max(4, layout.recommendedGridColumns - 1)
+                                : layout.recommendedGridColumns
                             let columns = Array(
                                 repeating: GridItem(.flexible(), spacing: 14),
-                                count: layout.recommendedGridColumns
+                                count: gridCount
                             )
                             LazyVGrid(columns: columns, spacing: 16) {
                                 ForEach(dataService.favorites) { show in
                                     Button {
                                         playbackSession.openShow(show)
                                     } label: {
-                                        PosterCardView(show: show)
+                                        PosterCardView(show: show, showPlatformBadge: true)
                                     }
                                     .buttonStyle(.plain)
+                                    .contextMenu {
+                                        Button(role: .destructive) {
+                                            dataService.toggleFavorite(show)
+                                        } label: {
+                                            Label("取消收藏", systemImage: "bookmark.slash")
+                                        }
+                                    }
                                 }
                             }
-                            .padding(.horizontal)
+                            .padding(.leading, 16)
+                            .padding(.trailing, trailingInset)
                         }
                     }
                 }
                 .padding(.vertical, 16)
+                .padding(.bottom, playbackSession.isMinimizedMiniPlayer ? 84 : 16)
             }
             .navigationTitle("追剧与历史")
+            .alert("清空全部观看记录？", isPresented: $showClearHistoryConfirm) {
+                Button("取消", role: .cancel) {}
+                Button("清空", role: .destructive) {
+                    dataService.clearWatchHistory()
+                }
+            }
         }
     }
 }
@@ -171,43 +223,65 @@ private struct LibraryView: View {
 private struct ContinueWatchingCard: View {
     let record: MGTVWatchRecord
 
+    private var accentColor: Color {
+        record.platform == .tencent
+            ? Color(red: 0.08, green: 0.78, blue: 0.96)
+            : Color.orange
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             ZStack(alignment: .bottomLeading) {
                 Color.clear
-                    .frame(width: 220, height: 124)
+                    .frame(width: 224, height: 126)
                     .overlay {
                         CachedMGTVImage(urlString: record.coverURL) {
                             LinearGradient(
-                                colors: [Color.orange.opacity(0.45), Color.black.opacity(0.85)],
+                                colors: [accentColor.opacity(0.45), Color.black.opacity(0.85)],
                                 startPoint: .topLeading,
                                 endPoint: .bottomTrailing
                             )
                         }
                     }
                     .clipped()
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
-
-                GeometryReader { geo in
-                    ZStack(alignment: .leading) {
-                        Rectangle().fill(.white.opacity(0.25))
-                        Rectangle()
-                            .fill(Color.orange)
-                            .frame(width: geo.size.width * record.progressFraction)
+                    .overlay(alignment: .topLeading) {
+                        Text(record.platform.shortBadge)
+                            .font(.system(size: 9.5, weight: .heavy))
+                            .foregroundStyle(.black)
+                            .padding(.horizontal, 6.5)
+                            .padding(.vertical, 2.5)
+                            .background(accentColor, in: Capsule())
+                            .padding(8)
                     }
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+
+                if record.progressFraction > 0.01 {
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            Rectangle().fill(.white.opacity(0.25))
+                            Rectangle()
+                                .fill(accentColor)
+                                .frame(width: geo.size.width * record.progressFraction)
+                        }
+                    }
+                    .frame(height: 3.5)
                 }
-                .frame(height: 3)
             }
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
 
             Text(record.title)
                 .font(.subheadline.weight(.semibold))
                 .lineLimit(1)
-            Text("\(record.episodeTitle) · \(PlayerGestureOverlay.formatTime(record.positionSeconds))")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
+            Text(
+                record.positionSeconds > 5
+                    ? "\(record.episodeTitle) · \(PlayerGestureOverlay.formatTime(record.positionSeconds))"
+                    : record.episodeTitle
+            )
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
         }
-        .frame(width: 220)
+        .frame(width: 224)
     }
 }
 
@@ -246,10 +320,10 @@ private struct MiniPlayerFloatingBar: View {
                 session.togglePlayPause()
             } label: {
                 Image(systemName: session.isPlaying ? "pause.fill" : "play.fill")
-                    .font(.callout.weight(.bold))
-                    .foregroundStyle(.orange)
-                    .frame(width: 34, height: 34)
-                    .background(.white.opacity(0.1), in: Circle())
+                    .font(.body.weight(.bold))
+                    .foregroundStyle(show.platform == .tencent ? Color(red: 0.08, green: 0.78, blue: 0.96) : Color.orange)
+                    .frame(width: 40, height: 40)
+                    .background(.white.opacity(0.12), in: Circle())
             }
             .buttonStyle(.plain)
 
@@ -257,9 +331,9 @@ private struct MiniPlayerFloatingBar: View {
                 session.dismissPlayer(keepAudioInBackground: false)
             } label: {
                 Image(systemName: "xmark")
-                    .font(.caption.weight(.bold))
+                    .font(.callout.weight(.semibold))
                     .foregroundStyle(.secondary)
-                    .frame(width: 28, height: 28)
+                    .frame(width: 36, height: 36)
             }
             .buttonStyle(.plain)
         }

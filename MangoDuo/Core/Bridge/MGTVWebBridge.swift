@@ -13,6 +13,13 @@ public final class MGTVWebBridge: NSObject, ObservableObject {
 
     @Published public private(set) var isReady: Bool = false
     @Published public private(set) var account: MGTVUserAccount = .guest
+    @Published public private(set) var tencentAccount: MGTVUserAccount = MGTVUserAccount(
+        isLoggedIn: false,
+        nickname: "未登录",
+        avatarURL: "",
+        isVIP: false,
+        vipLabel: "登录你自己的腾讯视频账号以同步会员权益"
+    )
     @Published public private(set) var lastObservedStreamPayloads: [String: Data] = [:]
 
     public let webView: WKWebView
@@ -77,9 +84,11 @@ public final class MGTVWebBridge: NSObject, ObservableObject {
 
     public func refreshLoginStatus() async {
         // Direct native URLSession lookup with shared cookies is faster and avoids CORS/hydration lag.
+        async let tencentCheck: Void = refreshTencentLoginStatus()
         let nativeAccount = await MGTVNativeAPI.shared.fetchAccountInfo()
         if nativeAccount.isLoggedIn {
             self.account = nativeAccount
+            _ = await tencentCheck
             return
         }
         do {
@@ -90,6 +99,16 @@ public final class MGTVWebBridge: NSObject, ObservableObject {
         } catch {
             // Keep existing status if offline.
         }
+        _ = await tencentCheck
+    }
+
+    public func refreshTencentLoginStatus() async {
+        self.tencentAccount = await TencentVideoAPI.shared.fetchAccountInfo()
+    }
+
+    public func signOutTencent() async {
+        await TencentVideoAPI.shared.signOut()
+        self.tencentAccount = await TencentVideoAPI.shared.fetchAccountInfo()
     }
 
     public func exportCookieHeader(for domain: String = "mgtv.com") async -> String {

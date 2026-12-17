@@ -47,70 +47,86 @@ public struct EpisodeGridPanel: View {
     }
 
     public var body: some View {
-        VStack(spacing: 0) {
-            if !session.episodes.isEmpty {
-                filterAndSortBar
-                Divider()
-            }
+        ScrollViewReader { proxy in
+            VStack(spacing: 0) {
+                if !session.episodes.isEmpty {
+                    filterAndSortBar(onLocateCurrent: {
+                        if let curId = session.currentEpisode?.id {
+                            withAnimation(.snappy(duration: 0.25)) {
+                                proxy.scrollTo(curId, anchor: .center)
+                            }
+                        }
+                    })
+                    Divider()
+                }
 
-            ScrollView {
-                if session.episodes.isEmpty {
-                    ContentUnavailableView(
-                        "暂无分集列表",
-                        systemImage: "list.bullet.rectangle",
-                        description: Text("正在同步剧集分集信息")
-                    )
-                    .padding(.top, 28)
-                } else if displayedEpisodes.isEmpty {
-                    ContentUnavailableView(
-                        "当前筛选下暂无分集",
-                        systemImage: "line.3.horizontal.decrease.circle",
-                        description: Text("切换为「全部」查看所有分集与花絮")
-                    )
-                    .padding(.top, 28)
-                } else {
-                    VStack(spacing: 12) {
-                        LazyVGrid(columns: gridColumns, spacing: 10) {
-                            ForEach(displayedEpisodes) { episode in
-                                let isCurrent = session.currentEpisode?.videoId == episode.videoId
+                ScrollView {
+                    if session.episodes.isEmpty {
+                        ContentUnavailableView(
+                            "暂无分集列表",
+                            systemImage: "list.bullet.rectangle",
+                            description: Text("正在同步剧集分集信息")
+                        )
+                        .padding(.top, 28)
+                    } else if displayedEpisodes.isEmpty {
+                        ContentUnavailableView(
+                            "当前筛选下暂无分集",
+                            systemImage: "line.3.horizontal.decrease.circle",
+                            description: Text("切换为「全部」查看所有分集与花絮")
+                        )
+                        .padding(.top, 28)
+                    } else {
+                        VStack(spacing: 12) {
+                            LazyVGrid(columns: gridColumns, spacing: 10) {
+                                ForEach(displayedEpisodes) { episode in
+                                    let isCurrent = session.currentEpisode?.videoId == episode.videoId
+                                    Button {
+                                        let savedStart = isCurrent ? 0 : dataService.resumePosition(forVideoId: episode.videoId)
+                                        Task { await session.playEpisode(episode, startAt: savedStart) }
+                                    } label: {
+                                        episodeCell(episode: episode, isCurrent: isCurrent)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .id(episode.id)
+                                }
+                            }
+
+                            if session.hasMoreEpisodes {
                                 Button {
-                                    let savedStart = isCurrent ? 0 : dataService.resumePosition(forVideoId: episode.videoId)
-                                    Task { await session.playEpisode(episode, startAt: savedStart) }
+                                    Task { await session.loadMoreEpisodes() }
                                 } label: {
-                                    episodeCell(episode: episode, isCurrent: isCurrent)
+                                    HStack(spacing: 6) {
+                                        Spacer()
+                                        if session.isLoadingMoreEpisodes {
+                                            ProgressView().scaleEffect(0.8)
+                                        } else {
+                                            Image(systemName: "arrow.down.circle")
+                                            Text("加载更多分集（当前 \(session.episodes.count) 期/集）")
+                                                .font(.caption.weight(.semibold))
+                                        }
+                                        Spacer()
+                                    }
+                                    .padding(.vertical, 10)
+                                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 10))
                                 }
                                 .buttonStyle(.plain)
                             }
                         }
-
-                        if session.hasMoreEpisodes {
-                            Button {
-                                Task { await session.loadMoreEpisodes() }
-                            } label: {
-                                HStack(spacing: 6) {
-                                    Spacer()
-                                    if session.isLoadingMoreEpisodes {
-                                        ProgressView().scaleEffect(0.8)
-                                    } else {
-                                        Image(systemName: "arrow.down.circle")
-                                        Text("加载更多分集（当前 \(session.episodes.count) 期/集）")
-                                            .font(.caption.weight(.semibold))
-                                    }
-                                    Spacer()
-                                }
-                                .padding(.vertical, 10)
-                                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 10))
-                            }
-                            .buttonStyle(.plain)
-                        }
+                        .padding(12)
                     }
-                    .padding(12)
+                }
+            }
+            .onAppear {
+                if let curId = session.currentEpisode?.id {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                        proxy.scrollTo(curId, anchor: .center)
+                    }
                 }
             }
         }
     }
 
-    private var filterAndSortBar: some View {
+    private func filterAndSortBar(onLocateCurrent: @escaping () -> Void) -> some View {
         HStack(spacing: 6) {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
@@ -123,9 +139,9 @@ public struct EpisodeGridPanel: View {
                         } label: {
                             Text(filterTitle(for: mode))
                                 .font(.caption2.weight(selected ? .bold : .medium))
-                                .foregroundStyle(selected ? .white : .secondary)
+                                .foregroundStyle(selected ? Color.white : Color.secondary)
                                 .padding(.horizontal, 10)
-                                .padding(.vertical, 5)
+                                .padding(.vertical, 6)
                                 .background(
                                     selected ? AnyShapeStyle(Color.orange) : AnyShapeStyle(.ultraThinMaterial),
                                     in: Capsule()
@@ -134,6 +150,19 @@ public struct EpisodeGridPanel: View {
                         .buttonStyle(.plain)
                     }
                 }
+            }
+
+            if session.currentEpisode != nil {
+                Button {
+                    onLocateCurrent()
+                } label: {
+                    Image(systemName: "scope")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.orange)
+                        .padding(6)
+                        .background(.ultraThinMaterial, in: Circle())
+                }
+                .buttonStyle(.plain)
             }
 
             Button {
@@ -146,9 +175,9 @@ public struct EpisodeGridPanel: View {
                     Text(reverseOrder ? "最新" : "正序")
                 }
                 .font(.caption2.weight(.semibold))
-                .foregroundStyle(reverseOrder ? .orange : .primary)
+                .foregroundStyle(reverseOrder ? Color.orange : Color.primary)
                 .padding(.horizontal, 9)
-                .padding(.vertical, 5)
+                .padding(.vertical, 6)
                 .background(.ultraThinMaterial, in: Capsule())
                 .overlay(
                     Capsule()

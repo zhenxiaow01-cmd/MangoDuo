@@ -1,21 +1,21 @@
 {
-  "name": "芒多 MangoDuo 官方源",
+  "name": "映多 YingDuo 官方源",
   "identifier": "com.mangoduo.source",
-  "subtitle": "iPhone Duo 折叠屏原生芒果TV客户端",
+  "subtitle": "iPhone Duo 折叠屏双平台原生影院（芒果TV + 腾讯视频）",
   "iconURL": "https://raw.githubusercontent.com/zhenxiaow01-cmd/MangoDuo/main/MangoDuo/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png",
   "apps": [
     {
-      "name": "芒多",
+      "name": "映多",
       "bundleIdentifier": "com.mangoduo.app",
-      "developerName": "MangoDuo",
-      "version": "0.4.0",
-      "versionDate": "2026-12-14",
-      "versionDescription": "架构级流畅度与影院体验升级（借鉴 Marco Movie 优化理念）：1. 播放页控制栏 HUD 零掉帧重构（去嵌套实时毛玻璃 + 隐藏停刷）；2. 首页新增实时二级题材筛选条与偏上 1/3 构图不切人脸 Hero 海报；3. 单集电影专属影院详情卡（海报/简介/年份/标签/相关推荐）+ 显式清晰度锁定防回弹；4. 引用计数式防息屏守护 + 全屏极简悬浮时钟/电量；5. 左缘 44pt 防冲突侧滑缩回小窗；6. CI 新增 Mach-O iOS 27+ SDK 验包守卫。",
-      "downloadURL": "https://github.com/zhenxiaow01-cmd/MangoDuo/releases/download/v0.4.0/MangoDuo-unsigned.ipa",
-      "localizedDescription": "专为 iPhone Duo 折叠屏打造的原生 SwiftUI 第三方芒果TV客户端（开源、非官方，参考 DouDuo / GuoDuo 适配理念）。",
+      "developerName": "YingDuo",
+      "version": "0.5.0",
+      "versionDate": "2026-12-17",
+      "versionDescription": "全新品牌「映多 YingDuo」重磅升级：1. 正式接入腾讯视频全频道片库、实时二级题材筛选、双平台联搜与官方账号独立登录；2. 彻底根治芒果TV综艺最新期截断与衍生期数错乱（并发拉全多页 + 精准识别真心话/加更/抢鲜 + 选集自动定位当前集）；3. 全屏播放新增居中超大播放/快进快退三联触控簇并全面放大顶/底栏按钮，移除左上角时钟电量；4. 焕新暗夜液态玻璃折屏新图标与全新首页/搜索/追剧页面设计（支持清空历史与长按删除单条记录）。",
+      "downloadURL": "https://github.com/zhenxiaow01-cmd/MangoDuo/releases/download/v0.5.0/MangoDuo-unsigned.ipa",
+      "localizedDescription": "原名芒多，现已升级为「映多 YingDuo」——专为 iPhone Duo 折叠屏打造的原生 SwiftUI 芒果TV + 腾讯视频双平台客户端（开源、非官方，登录自己的官方账号即可畅享大屏体验）。",
       "iconURL": "https://raw.githubusercontent.com/zhenxiaow01-cmd/MangoDuo/main/MangoDuo/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png",
-      "tintColor": "FF7318",
-      "size": 3150000
+      "tintColor": "FF7A18",
+      "size": 3250000
     }
   ]
 }
