@@ -173,12 +173,15 @@ public final class TencentVideoAPI {
 
     public func fetchAccountInfo() async -> MGTVUserAccount {
         let cookie = await currentCookieHeader()
+        let hasQQSession = (cookie.contains("p_skey=") || cookie.contains("skey=")) && cookie.contains("uin=")
         let loggedIn = cookie.contains("vqq_vusession=")
             || cookie.contains("vqq_access_token=")
+            || cookie.contains("vqq_vuserid=")
             || cookie.contains("main_login=qq")
             || cookie.contains("main_login=wx")
+            || hasQQSession
         if loggedIn {
-            let loginMethod = cookie.contains("main_login=wx") ? "微信" : (cookie.contains("main_login=qq") ? "QQ" : "腾讯")
+            let loginMethod = cookie.contains("main_login=wx") ? "微信" : ((cookie.contains("main_login=qq") || hasQQSession) ? "QQ" : "腾讯")
             return MGTVUserAccount(
                 isLoggedIn: true,
                 nickname: "已登录\(loginMethod)视频账号",

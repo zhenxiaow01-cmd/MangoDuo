@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import WebKit
 
 /// Official Tencent Video login sheet sharing `WKWebsiteDataStore.default()` cookies
@@ -7,19 +8,23 @@ public struct TencentLoginSheet: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject var bridge: MGTVWebBridge
 
-    @State private var loginMode: TencentLoginMode = .mobileWeb
+    @State private var loginMode: TencentLoginMode = .qqMobile
     @State private var detectedSignIn: Bool = false
 
     public enum TencentLoginMode: String, CaseIterable, Identifiable {
-        case mobileWeb = "微信/QQ 移动登录"
-        case desktopQR = "网页扫码登录"
+        case qqMobile = "QQ 移动登录"
+        case webQR = "微信/QQ 网页扫码"
 
         public var id: String { rawValue }
 
         var urlString: String {
             switch self {
-            case .mobileWeb: return "https://m.v.qq.com/x/m/me"
-            case .desktopQR: return "https://v.qq.com/"
+            case .qqMobile:
+                // Verified live HTTP 200 official Tencent Video (appid=532001604) mobile QQ login page
+                return "https://ui.ptlogin2.qq.com/cgi-bin/login?appid=532001604&style=9&s_url=https%3A%2F%2Fm.v.qq.com%2F"
+            case .webQR:
+                // Verified live HTTP 200 desktop Tencent Video account page (opens WeChat + QQ QR login modal)
+                return "https://v.qq.com/biu/u/history/"
             }
         }
     }
@@ -51,6 +56,18 @@ public struct TencentLoginSheet: View {
                     .padding(.horizontal, 16)
                     .padding(.vertical, 8)
                     .background(Color.cyan.opacity(0.14))
+                } else {
+                    HStack(spacing: 6) {
+                        Image(systemName: "info.circle")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        Text(loginMode == .qqMobile ? "支持 QQ 账号密码登录；若需微信扫码请切换右侧标签" : "如未自动弹出登录框，请点页面右上角「登录」图标")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 6)
                 }
 
                 TencentLoginWebView(mode: loginMode)
@@ -90,12 +107,19 @@ public struct TencentLoginSheet: View {
 private struct TencentLoginWebView: UIViewRepresentable {
     let mode: TencentLoginSheet.TencentLoginMode
 
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
+
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .default()
-        config.defaultWebpagePreferences.preferredContentMode = mode == .desktopQR ? .desktop : .mobile
+        config.defaultWebpagePreferences.preferredContentMode = mode == .webQR ? .desktop : .mobile
+        config.preferences.javaScriptCanOpenWindowsAutomatically = true
         let webView = WKWebView(frame: .zero, configuration: config)
-        if mode == .desktopQR {
+        webView.uiDelegate = context.coordinator
+        webView.navigationDelegate = context.coordinator
+        if mode == .webQR {
             webView.customUserAgent = MGTVWebBridge.desktopSafariUA
         }
         if let url = URL(string: mode.urlString) {
@@ -105,4 +129,37 @@ private struct TencentLoginWebView: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: WKWebView, context: Context) {}
+
+    final class Coordinator: NSObject, WKUIDelegate, WKNavigationDelegate {
+        // Ensure target="_blank" / window.open() OAuth login popups load seamlessly in the same WebView.
+        func webView(
+            _ webView: WKWebView,
+            createWebViewWith configuration: WKWebViewConfiguration,
+            for navigationAction: WKNavigationAction,
+            windowFeatures: WKWindowFeatures
+        ) -> WKWebView? {
+            if navigationAction.targetFrame == nil {
+                webView.load(navigationAction.request)
+            }
+            return nil
+        }
+
+        func webView(
+            _ webView: WKWebView,
+            decidePolicyFor navigationAction: WKNavigationAction,
+            decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
+        ) {
+            if let url = navigationAction.request.url,
+               let scheme = url.scheme?.lowercased(),
+               scheme != "http", scheme != "https", scheme != "about" {
+                // Allow jumping to native QQ / WeChat app for one-tap OAuth authorization if installed.
+                if ["wtloginmqq", "mqq", "mqqapi", "weixin", "wechat"].contains(scheme) {
+                    UIApplication.shared.open(url, options: [:], completionHandler: nil)
+                }
+                decisionHandler(.cancel)
+                return
+            }
+            decisionHandler(.allow)
+        }
+    }
 }

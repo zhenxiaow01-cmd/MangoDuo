@@ -144,7 +144,7 @@ public struct SettingsView: View {
                 }
 
                 Section("关于映多 (YingDuo)") {
-                    LabeledContent("版本", value: "0.5.0 (iOS 27.2 SDK)")
+                    LabeledContent("版本", value: "0.5.1 (iOS 27.2 SDK)")
                     Text("原名芒多，现已升级为「映多 YingDuo」——专为 iPhone Duo 折叠屏打造的原生 SwiftUI 双平台客户端（支持芒果TV与腾讯视频）。不存储影视内容、不绕过会员与版权保护，登录你自己的官方账号即可获得大屏影院体验。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
